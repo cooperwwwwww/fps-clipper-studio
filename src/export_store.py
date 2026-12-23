@@ -4,13 +4,31 @@ from datetime import datetime,timezone
 import json
 from pathlib import Path
 import re
+import time
 import uuid
 
-def atomic_json(path,value):
+def patiently(action,seconds=3):
+    """Sync, backup and antivirus tools hold files open for a moment. Wait for them instead of failing."""
+    end=time.monotonic()+seconds
+    while True:
+        try:return action()
+        except PermissionError:
+            if time.monotonic()>end:raise
+            time.sleep(.04)
+def atomic_json(path,value,seconds=3):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temporary=path.with_name('.part-'+uuid.uuid4().hex[:16])
-    temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
-    temporary.replace(path)
+    temporary=path.with_name('.part-'+uuid.uuid4().hex[:16]);text=json.dumps(value,ensure_ascii=False,indent=2)
+    try:
+        temporary.write_text(text,encoding='utf-8')
+        try:patiently(lambda:temporary.replace(path),seconds)
+        except PermissionError:patiently(lambda:path.write_text(text,encoding='utf-8'),.5)   # some tools block replacing but not writing
+    finally:
+        try:temporary.unlink(missing_ok=True)
+        except OSError:pass
+def discard(path):
+    """Deletes a note file. True when it is gone."""
+    try:patiently(lambda:Path(path).unlink(missing_ok=True),1);return True
+    except OSError:return False
 
 def publish(records,output,options,name='Apex Highlights'):
     import knock_cutter,media,apex_helper

@@ -1,6 +1,8 @@
 # FPS Clipper Studio
 
-Finds your knocks in Apex Legends recordings and turns the ones you pick into a finished video. Windows only.
+Give it a folder of Apex Legends videos, press **Edit**, and get a finished montage. Windows only.
+
+![The app: drop your videos, choose a song, press Edit](docs/home.png)
 
 ## Download
 
@@ -8,24 +10,24 @@ Finds your knocks in Apex Legends recordings and turns the ones you pick into a 
 
 1. Download the zip and unzip the whole folder.
 2. Open `FPS Clipper Studio.exe`. Windows may say it doesn't know the app, because it isn't signed. If you trust it, choose **More info**, then **Run anyway**.
-3. In **Settings**, choose the folder your Apex recordings are in, and your own logo if you want one.
-
-![The export page](docs/export.png)
+3. Choose your own logo in **Settings** if you want one.
 
 ## How to use it
 
-1. **Pick clips.** Click a clip to watch it, and click its box to put it in your video. **Pick the best for me** does it for you. Narrow the list to your best kills, a day or a damage, and use **Undo** if you change your mind.
-2. **Export.** Choose any of: YouTube video, TikTok video, CapCut project, DaVinci Resolve timeline. Change the song if you want.
-3. **Done.** Watch it, or open it in CapCut or Resolve. Everything you made is under **My exports**.
+1. Put your Apex videos in a folder.
+2. Drop the folder on the app, or click to choose it.
+3. Press **Edit**.
 
-Every clip you tick is used. Only the TikTok is shortened, to the best ones, if you picked more than fit.
+It finds your kills, picks the best, cuts them to the song and makes a YouTube video and a TikTok. You can also get a CapCut project or a DaVinci Resolve timeline. Everything you made is under **My videos**.
+
+Don't like a clip? Press **Change the clips** when the video is done, click the clips you don't want, and press **Export**. **Edit** leaves them out from then on. To choose before you edit, press **I want to choose the clips myself**.
 
 ## How it cuts
 
 - Starts 0.25s before the first bullet and holds about half a second after the knock. What you see in the preview is what gets exported.
 - Shows the logo after 3 clips, ending on the drop when the song allows it. Knocks land on the beat.
 - Blurs your name and the kill feed, and adds the colour look.
-- **Pick the best for me** takes kills with 120+ damage, under 3 seconds, from one magazine.
+- **Edit** takes the best kills, up to about 3 minutes: the ones with 120+ damage, under 3 seconds, from one magazine.
 
 You can change all of this in **Settings**.
 
@@ -56,6 +58,7 @@ Run the tests:
 
 ```powershell
 python tests/test_picks.py
+python tests/test_saving.py
 python tests/test_capcut.py
 ```
 

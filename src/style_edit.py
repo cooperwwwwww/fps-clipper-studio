@@ -13,8 +13,8 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 import numpy as np
 from runtime_paths import APP_ROOT
-from export_store import atomic_json
-import capcut_draft,style_analyze,style_music
+from export_store import atomic_json,discard
+import capcut_draft,inputs,style_analyze,style_music
 
 ASSETS=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'assets'
 FFMPEG=style_analyze.FFMPEG;FLAGS=style_analyze.FLAGS;FPS=60;HANDLE=45
@@ -22,11 +22,11 @@ from style_config import STATUS,SETTINGS,STYLE,load_style,output_folder
 def frames(seconds):return int(round(seconds*FPS))
 
 # ---------- choosing clips ----------
-def candidates(folder,style,cache=None,everything=False):
+def candidates(folder,style,cache=None,everything=False,files=None):
     """Scanned knocks, minus the clips removed in the editor. everything=True keeps those and low damage too."""
     import knock_cutter
     from edit_model import apply_edits
-    folder=Path(folder).resolve();files=sorted(p for p in (folder.rglob('*') if everything and knock_cutter.settings().get('recursive') else folder.glob('*')) if p.is_file() and p.suffix.lower() in ('.mp4','.mkv','.mov','.webm'))
+    folder=Path(folder).resolve();files=sorted(files or inputs.in_folder(folder,'apex',knock_cutter.settings().get('all_files'),knock_cutter.settings().get('recursive')))
     records=knock_cutter.cached_records(files,Path(cache or APP_ROOT/'data'/'scan-cache'))
     options=knock_cutter.options(knock_cutter.settings());options.update(minimum=0,include_knocks=True,include_kills=True,allow_unknown=True)
     try:decisions=json.loads((APP_ROOT/'data'/'edit-decisions.json').read_text(encoding='utf-8'))
@@ -353,10 +353,10 @@ def build(clips,style,songs,outputs,name,report,started=None):
 
 # ---------- the pick screen ----------
 CUTS=APP_ROOT/'data'/'cuts.json';JOB=APP_ROOT/'data'/'export-job.json'
-def find_cuts(folder,report=lambda **k:None,cache=None,target=None):
+def find_cuts(folder,report=lambda **k:None,cache=None,target=None,files=None):
     """Every knock with its first bullet found, so the clip on screen is the clip that gets exported."""
     import hashlib
-    style=load_style();events,skipped,recordings=candidates(folder,style,cache,everything=True)
+    style=load_style();events,skipped,recordings=candidates(folder,style,cache,everything=True,files=files)
     def analyzing(done,total,text):stop_requested();report(stage='analyzing',text=f'{done} of {total}',part=done/total)
     asked={id(e):e['t'] for e in events};events=style_analyze.analyze(events,analyzing,memory=APP_ROOT/'data'/'moments.json')
     good,_=choose([dict(e) for e in events],style);clips=[]
@@ -367,7 +367,7 @@ def find_cuts(folder,report=lambda **k:None,cache=None,target=None):
         else:first=max(0,e['knock']-2)
         c=dict(file=e['file'],first=first,knock=max(e['knock'],first+.05),damage=(match or e)['damage'],pause=bullet['pause'] if bullet else 0,liked=bool(match and match['liked']),clock=(style_analyze.recording_clock(e['file']) or 0)+e['knock'])
         c.update(id=hashlib.sha256(f'{Path(e["file"]).name}|{asked[id(e)]:.2f}'.encode()).hexdigest()[:16],best=bool(match),score=round(score({**c,'damage':c['damage'] or 0}),2),duration=e['info']['duration'],info={k:e['info'][k] for k in ('duration','width','height')});clips.append(c)
-    atomic_json(target or CUTS,dict(folder=str(Path(folder).resolve()),recordings=recordings,clips=sorted(clips,key=lambda c:-c['clock'])));return clips
+    atomic_json(target or CUTS,dict(folder=inputs.key(folder,[str(f) for f in files] if files else None),recordings=recordings,clips=sorted(clips,key=lambda c:-c['clock'])));return clips
 def picked(job,report=lambda **k:None):
     """Exports exactly the clips in the job, all of them."""
     style={**load_style(),'fit_to_song':False,**job.get('style',{})};clips=[]
@@ -383,13 +383,17 @@ def picked(job,report=lambda **k:None):
 
 def main(arguments=None):
     import scan_control
-    parser=argparse.ArgumentParser();parser.add_argument('--folder',type=Path,required=True);parser.add_argument('--name',default='My Edit');parser.add_argument('--cuts',action='store_true');parser.add_argument('--job',type=Path);args=parser.parse_args(arguments)
+    parser=argparse.ArgumentParser();parser.add_argument('--folder',type=Path,required=True);parser.add_argument('--name',default='My Edit');parser.add_argument('--cuts',action='store_true');parser.add_argument('--job',type=Path);parser.add_argument('--list',type=Path);args=parser.parse_args(arguments)
     lock=scan_control.acquire()
     if lock is None:return
-    def report(**values):atomic_json(STATUS,{**values,'folder':str(args.folder.resolve()),'updated':time.time()})
+    def report(**values):
+        # A missed progress note is harmless; a missed ending is not.
+        try:atomic_json(STATUS,{**values,'folder':str(args.folder.resolve()),'updated':time.time()},.3 if values.get('stage') in ('analyzing','rendering') else 8)
+        except PermissionError:
+            if values.get('stage') not in ('analyzing','rendering','joining','music'):raise
     try:
-        scan_control.STOP.unlink(missing_ok=True)
-        if args.cuts:find_cuts(args.folder,report);report(stage='cuts_done',text='',part=1);return
+        discard(scan_control.STOP)
+        if args.cuts:find_cuts(args.folder,report,files=inputs.listed(args.list) if args.list else None);report(stage='cuts_done',text='',part=1);return
         result=picked(json.loads(args.job.read_text(encoding='utf-8')),report) if args.job else make(args.folder,report=report,name=args.name);report(stage='done',text=f'{result["clips"]} clips · {int(result["seconds"]//60)}:{int(result["seconds"]%60):02d}',part=1,result=result)
     except Stopped:report(stage='stopped',text='Stopped. Nothing was saved.',part=0)
     except Exception as error:

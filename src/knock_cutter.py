@@ -139,7 +139,7 @@ def cached_records(files,cache,game='apex'):
     return result
 
 def main():
-    from export_store import atomic_json,publish
+    from export_store import atomic_json,discard,publish
     from uuid import uuid4
     parser=argparse.ArgumentParser(description='Apex Clipper Studio: every-frame knock/kill scanner')
     parser.add_argument('--folder',type=Path,default=Path.home()/'Videos'/'Captures')
@@ -149,7 +149,7 @@ def main():
     parser.add_argument('--before',type=float,default=3);parser.add_argument('--after',type=float,default=1)
     parser.add_argument('--minimum-damage',type=int,default=100)
     parser.add_argument('--multi-mode',default='knock_or_kill',choices=['knock_or_kill','eliminations'])
-    parser.add_argument('--rebuild-only',action='store_true');parser.add_argument('--preview-only',action='store_true');parser.add_argument('--no-export',action='store_true')
+    parser.add_argument('--rebuild-only',action='store_true');parser.add_argument('--preview-only',action='store_true');parser.add_argument('--no-export',action='store_true');parser.add_argument('--list',type=Path)
     parser.add_argument('--name',default='Apex Highlights');parser.add_argument('--limit',type=int)
     parser.add_argument('--game',choices=list(game_profiles.GAMES),default='apex')
     args=parser.parse_args()
@@ -160,14 +160,14 @@ def main():
     if lock is None:return
     state=ROOT/'data'/'scan-status.json';preview=ROOT/'data'/'preview.json'
     session=uuid4().hex;started=time.monotonic();run_checked=0;run_completed=0
-    records=[];latest=None;failures=[];current=None;cache_count=0
+    records=[];latest=None;failures=[];current=None;cache_count=0;source=str(args.folder)
     try:
-        if not args.preview_only:scan_control.STOP.unlink(missing_ok=True)
+        if not args.preview_only:discard(scan_control.STOP)
         args.cache.mkdir(parents=True,exist_ok=True);args.output.mkdir(parents=True,exist_ok=True)
         initial=settings(args.before,args.after,args.minimum_damage,args.multi_mode)
-        candidates=args.folder.rglob('*') if initial.get('recursive') else args.folder.glob('*')
-        files=sorted([p for p in candidates if p.is_file() and p.suffix.lower() in ('.mp4','.mkv','.mov','.webm') and
-                      (args.game!='apex' or initial.get('all_files') or p.name.lower().startswith('apex'))],key=lambda p:p.stat().st_mtime,reverse=True)
+        import inputs
+        files=inputs.listed(args.list) if args.list else inputs.in_folder(args.folder,args.game,initial.get('all_files'),initial.get('recursive'));source=inputs.key(args.folder,[str(f) for f in files] if args.list else None)
+        files=sorted(files,key=lambda p:p.stat().st_mtime,reverse=True)
         if args.limit:files=files[:args.limit]
         records=cached_records(files,args.cache,args.game);known={r['file'] for r in records};cache_count=len(records)
         pending=[p for p in files if str(p) not in known]
@@ -185,14 +185,14 @@ def main():
             done=len(records)+len(failures)
             rate=run_checked/max(elapsed,.001)
             eta=round(elapsed/run_completed*max(0,len(files)-done)) if run_completed else None
-            data={'session':session,'stage':stage,'message':message,'folder':str(args.folder),'total_recordings':len(files),
+            data={'session':session,'stage':stage,'message':message,'folder':source,'total_recordings':len(files),
                   'completed_recordings':done,'successful_recordings':len(records),'failed_recordings':len(failures),
                   'cached_recordings':cache_count,'frames_checked':sum(r.get('frames_checked',0) for r in records),
                   'frames_per_second':round(rate,1),'eta_seconds':eta,'elapsed_seconds':round(elapsed),
                   'knocks':sum(r['event_type']=='knock' for r in rows),'kills':sum(r['event_type']=='elimination' for r in rows),
                   'cuts':len(edited['segments']),'timeline_seconds':round(sum(s['out']-s['in'] for s in edited['segments']),3),'game':args.game,
                   'cut_settings':current,'latest_export':latest,'workers':args.workers,'errors':failures[-12:]}
-            atomic_json(preview,{'session':session,'folder':str(args.folder),'game':args.game,'segments':plan['segments'],'rows':rows,'settings':current})
+            atomic_json(preview,{'session':session,'folder':source,'game':args.game,'segments':plan['segments'],'rows':rows,'settings':current})
             atomic_json(state,data)
             print(json.dumps(data),flush=True)
         status('preparing','Loading saved detections')
@@ -200,7 +200,7 @@ def main():
             status('ready','Preview updated' if args.preview_only else 'New timeline saved',force_export=not args.preview_only)
             return
         if not files:
-            status('empty','No Apex*.mp4 recordings in this folder.');return
+            status('empty','There are no videos in this folder.');return
         status('scanning','Checking every decoded frame')
         if not game_profiles.ready(args.game):raise ValueError('Set up the personal HUD pattern for this game first.')
         with ProcessPoolExecutor(max_workers=args.workers,initializer=game_profiles.init_worker,initargs=(args.game,initial.get('decoder','auto'))) as pool:
@@ -229,7 +229,7 @@ def main():
         status('finished' if not failures else 'finished_with_errors',
                'Scan complete' if not failures else 'Some recordings need another pass',force_export=True)
     except BaseException as error:
-        try:atomic_json(state,{'stage':'error','message':str(error),'folder':str(args.folder),'session':session,'errors':failures})
+        try:atomic_json(state,{'stage':'error','message':str(error),'folder':source,'session':session,'errors':failures})
         except OSError:pass
         raise
     finally:scan_control.release(lock)

@@ -28,6 +28,7 @@ QPushButton:focus {{ border-color:{STEEL}; }} QPushButton:disabled {{ color:#5A6
 QPushButton[flat="true"] {{ background:transparent; border-color:transparent; }} QPushButton[flat="true"]:hover {{ background:{RAISED}; }}
 QPushButton[icon="true"] {{ font-family:"{ICONS}"; font-size:16px; padding:0; min-width:38px; min-height:38px; }}
 QPushButton[main="true"] {{ color:#111317; font-weight:600; font-size:15px; padding:0 22px; min-height:44px; border:1px solid #FFFFFF; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFFFFF,stop:.48 #D9DEE6,stop:.52 #BCC4D0,stop:1 #E9ECF1); }}
+QPushButton[huge="true"] {{ font-family:"{HEAD}"; font-size:26px; min-height:68px; border-radius:14px; }}
 QPushButton[main="true"]:hover {{ background:#FFFFFF; }} QPushButton[main="true"]:pressed {{ background:#C9D0DA; }}
 QPushButton[main="true"]:disabled {{ color:#7B828E; background:{RAISED}; border-color:{LINE}; }}
 QPushButton[add="true"] {{ font-weight:600; font-size:15px; min-height:26px; color:#FFFFFF; background:#D93A2B; border-color:{KNOCK}; }} QPushButton[add="true"]:hover {{ background:{KNOCK}; }} QPushButton[add="true"]:disabled {{ color:#7B828E; background:{RAISED}; border-color:{LINE}; }}
@@ -126,19 +127,23 @@ class Card(QStyledItemDelegate):
     def frame(rect):return rect.adjusted(5,5,-5,-5-CAPTION)
     @classmethod
     def box(cls,rect):r=cls.frame(rect);return QRect(r.left()+7,r.top()+7,BOX,BOX)
+    @classmethod
+    def play(cls,rect):r=cls.frame(rect);return QRect(r.right()-39,r.bottom()-39,32,32)
     def paint(self,p,option,index):
         clip=index.data(Clips.ROLE);r=self.frame(option.rect);on=clip['picked'];now=clip['id']==self.view.watching;over=bool(option.state&QStyle.StateFlag.State_MouseOver)
         p.save();p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform);rounded(p,r,8);p.fillRect(r,QColor(RAISED));picture=self.pictures.get(clip['file'],clip['moment'])
-        if picture:scaled=picture.size().scaled(r.size(),Qt.AspectRatioMode.KeepAspectRatioByExpanding);at=QRect(0,0,scaled.width(),scaled.height());at.moveCenter(r.center());p.drawPixmap(at,picture)
+        if picture:scaled=picture.size().scaled(r.size(),Qt.AspectRatioMode.KeepAspectRatioByExpanding);at=QRect(0,0,scaled.width(),scaled.height());at.moveCenter(r.center());p.setOpacity(1 if on or not self.view.some else .6 if over else .3);p.drawPixmap(at,picture);p.setOpacity(1)
         p.setClipping(False);tick(p,self.box(option.rect),on,over)
+        if over or now:
+            spot=self.play(option.rect);p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(10,11,13,205));p.drawEllipse(spot);p.setBrush(QColor(CHROME));x,y=spot.center().x()+1,spot.center().y();p.drawPolygon([QPointF(x-5,y-7),QPointF(x-5,y+8),QPointF(x+8,y+.5)])
         if on or now or over:p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor(CHROME if now else KNOCK if on else '#4A515F'),2.5 if on or now else 1.5));p.drawRoundedRect(QRectF(r).adjusted(1,1,-1,-1),7,7)
         words=QRect(r.left()+2,r.bottom()+2,r.width()-4,CAPTION);p.setFont(self.big);p.setPen(QColor(TEXT));p.drawText(words,Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignLeft,f'{clip["damage"]} dmg' if clip['damage'] else ('By hand' if clip.get('manual') else 'Kill'))
         p.setFont(self.small);p.setPen(QColor(SOFT));p.drawText(words,Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignRight,clip['when'].split(',')[0]);p.restore()
 class Wall(QListView):
-    """Click a picture to watch it. Click its box, or press Enter, to put it in the video."""
-    pick=Signal(str);watch=Signal(str);play=Signal()
+    """Click a picture to put it in or take it out. Its play button, or the arrow keys, show it."""
+    pick=Signal(str);watch=Signal(str);show_only=Signal(str);play=Signal()
     def __init__(self,pictures):
-        super().__init__();self.watching=None;self.empty='';self.setViewMode(QListView.ViewMode.IconMode);self.setResizeMode(QListView.ResizeMode.Adjust);self.setMovement(QListView.Movement.Static);self.setUniformItemSizes(True);self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        super().__init__();self.watching=None;self.some=False;self.empty='';self.setViewMode(QListView.ViewMode.IconMode);self.setResizeMode(QListView.ResizeMode.Adjust);self.setMovement(QListView.Movement.Static);self.setUniformItemSizes(True);self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel);self.verticalScrollBar().setSingleStep(28);self.setMouseTracking(True);self.setAccessibleName('Clips');self.setGridSize(QSize(170,126));self.setModel(Clips());self.setItemDelegate(Card(pictures,self))
         self.pending=QTimer(self,singleShot=True,interval=30);self.pending.timeout.connect(self.viewport().update);pictures.ready.connect(lambda *_:self.pending.isActive() or self.pending.start())
         self.glide=QVariantAnimation(self,duration=170);self.glide.setEasingCurve(QEasingCurve.Type.OutCubic);self.glide.valueChanged.connect(lambda v:self.verticalScrollBar().setValue(int(v)));self.goal=0
@@ -150,20 +155,21 @@ class Wall(QListView):
         delta=event.angleDelta().y()
         if not delta or event.modifiers():return super().wheelEvent(event)
         bar=self.verticalScrollBar();running=self.glide.state()==QVariantAnimation.State.Running;self.goal=max(bar.minimum(),min(bar.maximum(),(self.goal if running else bar.value())-delta*1.5));self.glide.stop();self.glide.setStartValue(float(bar.value()));self.glide.setEndValue(float(self.goal));self.glide.start();event.accept()
-    def on_box(self,at,index):return index.isValid() and Card.box(self.visualRect(index)).adjusted(-8,-8,9,9).contains(at)
+    def on_play(self,at,index):return Card.play(self.visualRect(index)).adjusted(-3,-3,5,5).contains(at)
     def mousePressEvent(self,event):
         at=event.position().toPoint();index=self.indexAt(at)
         if event.button()!=Qt.MouseButton.LeftButton or not index.isValid():return
-        key=index.data(Clips.ROLE)['id']
-        if self.on_box(at,index):self.pick.emit(key)
-        else:self.setCurrentIndex(index);self.watch.emit(key)
-        self.setFocus()
-    def mouseDoubleClickEvent(self,event):self.mousePressEvent(event) if self.on_box(event.position().toPoint(),self.indexAt(event.position().toPoint())) else None
+        key=index.data(Clips.ROLE)['id'];play=self.on_play(at,index);self.setCurrentIndex(index);self.setFocus()
+        if play:self.watch.emit(key)
+        else:self.show_only.emit(key);self.pick.emit(key)
+    def mouseDoubleClickEvent(self,event):self.mousePressEvent(event)
     def mouseMoveEvent(self,event):self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if self.indexAt(event.position().toPoint()).isValid() else Qt.CursorShape.ArrowCursor);super().mouseMoveEvent(event)
     def keyPressEvent(self,event):
         index=self.currentIndex();key=index.data(Clips.ROLE)['id'] if index.isValid() else None
         if event.key()==Qt.Key.Key_Space:self.play.emit()
         elif event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter) and key:self.pick.emit(key)
+        elif event.key() in (Qt.Key.Key_Delete,Qt.Key.Key_Backspace) and key:
+            if index.data(Clips.ROLE)['picked']:self.pick.emit(key)
         else:
             super().keyPressEvent(event);index=self.currentIndex()
             if index.isValid() and index.data(Clips.ROLE)['id']!=key:self.watch.emit(index.data(Clips.ROLE)['id'])
@@ -186,7 +192,7 @@ class Trim(QWidget):
     def paintEvent(self,_):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);a,b=self.x(self.start),self.x(self.end);p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(PANEL));p.drawRoundedRect(QRectF(12,9,self.width()-24,28),6,6);p.setBrush(QColor('#343A46'));p.drawRoundedRect(QRectF(a,9,b-a,28),6,6)
         p.setBrush(QColor(KNOCK))
-        for mark in self.marks:x=self.x(mark);p.drawPolygon(QPointF(x-5,9),QPointF(x+5,9),QPointF(x,17))
+        for mark in self.marks:x=self.x(mark);p.drawPolygon([QPointF(x-5,9),QPointF(x+5,9),QPointF(x,17)])
         p.setBrush(QColor(CHROME))
         for x in (a,b):p.drawRoundedRect(QRectF(x-4,5,8,36),4,4)
         p.setBrush(QColor(KNOCK));p.drawRect(QRectF(self.x(self.now)-1,9,2,28))
@@ -292,3 +298,17 @@ class Choice(QPushButton):
     def paintEvent(self,_):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);on=self.isChecked();p.setPen(QPen(QColor(KNOCK if on else STEEL if (self.underMouse() or self.hasFocus()) else LINE),2 if on else 1.4));p.setBrush(QColor('#201A1C' if on else PANEL));p.drawRoundedRect(QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5),12,12);tick(p,QRect(22,(self.height()-BOX)//2,BOX,BOX),on,self.underMouse())
         p.setFont(font(18,True,HEAD));p.setPen(QColor(TEXT));p.drawText(QRect(68,14,self.width()-84,28),Qt.AlignmentFlag.AlignVCenter,self.title);p.setFont(font(13));p.setPen(QColor(SOFT));p.drawText(QRect(68,42,self.width()-84,32),Qt.AlignmentFlag.AlignTop|Qt.TextFlag.TextWordWrap,self.detail)
+
+class Drop(QWidget):
+    """The place to give the app videos: drop them on it, or click it."""
+    clicked=Signal()
+    def __init__(self):super().__init__();self.setFixedHeight(210);self.setCursor(Qt.CursorShape.PointingHandCursor);self.setFocusPolicy(Qt.FocusPolicy.StrongFocus);self.big='';self.small='';self.full=False;self.over=False
+    def tell(self,big,small,full):self.big,self.small,self.full=big,small,full;self.setAccessibleName(f'{big}. {small}');self.update()
+    def hover(self,on):self.over=on;self.update()
+    def mouseReleaseEvent(self,e):
+        if e.button()==Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):self.clicked.emit()
+    def keyPressEvent(self,e):self.clicked.emit() if e.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter,Qt.Key.Key_Space) else super().keyPressEvent(e)
+    def paintEvent(self,_):
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);hot=self.over or self.hasFocus();pen=QPen(QColor(KNOCK if self.over else STEEL if hot else '#4A515F'),2);pen.setStyle(Qt.PenStyle.SolidLine if self.full and not self.over else Qt.PenStyle.DashLine);p.setPen(pen);p.setBrush(QColor('#201A1C' if self.over else PANEL));p.drawRoundedRect(QRectF(self.rect()).adjusted(2,2,-2,-2),16,16)
+        p.setFont(font(34,False,ICONS));p.setPen(QColor(CHROME if self.full else STEEL));middle=Qt.AlignmentFlag.AlignHCenter|Qt.AlignmentFlag.AlignVCenter;p.drawText(QRect(0,32,self.width(),46),middle,'\uE714');p.setFont(font(26,True,HEAD));p.setPen(QColor(TEXT));p.drawText(QRect(20,88,self.width()-40,40),middle,self.big)
+        p.setFont(font(15));p.setPen(QColor(SOFT));p.drawText(QRect(30,132,self.width()-60,54),Qt.AlignmentFlag.AlignHCenter|Qt.AlignmentFlag.AlignTop|Qt.TextFlag.TextWordWrap,self.small)
