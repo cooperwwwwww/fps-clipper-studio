@@ -8,19 +8,15 @@ from datetime import datetime
 from pathlib import Path
 from PyQt6.QtCore import QObject,QTimer,pyqtSignal
 import capcut_draft,scan_control
-from edit_model import apply_edits,clip_id
-from export_store import atomic_json,history
+from export_store import atomic_json
 from games import GAMES,ready
 from runtime_paths import APP_ROOT
 import style_config
 
-DATA=APP_ROOT/'data';OUTPUT=APP_ROOT/'Timelines'
+DATA=APP_ROOT/'data';PICKS=DATA/'picks.json';OUTPUT=APP_ROOT/'Timelines'
 DEFAULTS={'minimum_damage':100,'include_knocks':True,'include_kills':True,'multi_exception':True,'merge_events':True,'merge_gap':8,'allow_unknown':False,'min_clip_length':0,
           'width':1920,'height':1080,'fps':60,'recursive':False,'all_files':False,'manual_workers':0,'decoder':'auto','before':3.0,'after':1.0}
 SPEEDS=['Fast','Balanced','Low load']
-STAGES={'preparing':'Getting ready','scanning':'Scanning your recordings','finished':'Scan complete','finished_with_errors':'Scan complete, some files need another try','stopped':'Scan stopped. Progress is saved',
-        'ready':'Clips updated','empty':'No Apex recordings in this folder','error':'The scan ran into a problem'}
-EDITING={'choosing':'Picking your best kills','analyzing':'Finding first bullets and knocks','music':'Listening to your song','rendering':'Rendering your edit','joining':'Finishing up','done':'Your edit is ready','stopped':'Edit stopped','error':'The edit ran into a problem'}
 
 def read(path,default):
     try:return json.loads(Path(path).read_text(encoding='utf-8'))
@@ -33,18 +29,23 @@ def recorded(path):
     moment=datetime.strptime(f'{match[1]} {match[2]}{match[3]}','%Y-%m-%d %H%M');return f'{moment:%b} {moment.day}, {moment:%I:%M %p}'.replace(' 0',' ')
 
 class Core(QObject):
+    """What the window shows. The clips are the exact cuts that get exported."""
     clips_changed=pyqtSignal()
-    status_changed=pyqtSignal(dict)      # title, detail, part (0-1 or None), busy, kind
-    edit_finished=pyqtSignal(dict)
+    status_changed=pyqtSignal(dict)      # kind, title, detail, part (0-1 or None), busy
+    exported=pyqtSignal(dict)
+    failed=pyqtSignal(str)
     message=pyqtSignal(str)
 
     def __init__(self,poll=True):
-        super().__init__();self.prefs=read(APP_ROOT/'app-settings.json',{});self.config={**DEFAULTS,**read(APP_ROOT/'cut-settings.json',{})}
-        self.game=self.prefs.get('game','apex') if self.prefs.get('game') in GAMES else 'apex'
-        self.edits=read(DATA/'edit-decisions.json',{'clips':{},'manual_clips':[],'order':[]});self.segments=[];self.rows={};self.clips=[]
-        self.scan=None;self.edit=None;self.log=None;self.after_scan=False;self.stamps={};self.last=None;self.scan_state={};self.edit_state={};self.watching_edit=False;self.saved=json.dumps(self.edits);self.past=[]
-        self.timer=QTimer(self);self.timer.timeout.connect(self.poll);self.settle=QTimer(self,singleShot=True,interval=500);self.settle.timeout.connect(self.recalculate)
-        if poll:self.timer.start(400);QTimer.singleShot(0,self.poll)
+        super().__init__();self.prefs=read(APP_ROOT/'app-settings.json',{});self.config={**DEFAULTS,**read(APP_ROOT/'cut-settings.json',{})};self.style=style_config.load_style()
+        self.game=self.prefs.get('game','apex') if self.prefs.get('game') in GAMES else 'apex';saved=read(PICKS,{});self.picks=list(saved.get('picked',[]));self.trims=saved.get('trims',{});self.manual=saved.get('manual',[])
+        self.found=[];self.others=[];self.clips=[];self.scan=self.edit=None;self.doing=None;self.stamps={};self.last=None;self.scan_state={};self.edit_state={};self.trouble=''
+        self.timer=QTimer(self);self.timer.timeout.connect(self.poll)
+        if poll:self.timer.start(400);QTimer.singleShot(0,self.begin)
+    def begin(self):
+        self.poll()
+        # Recordings scanned by an earlier version only need their exact cuts worked out once.
+        if self.game=='apex' and not self.found and self.scan_state.get('completed_recordings') and not self.busy():self.launch_cuts()
 
     # ----- settings -----
     @property
@@ -53,86 +54,72 @@ class Core(QObject):
     def name(self):return self.prefs.get('name') or 'My Edit'
     def save_prefs(self,**values):self.prefs.update(values,game=self.game);atomic_json(APP_ROOT/'app-settings.json',self.prefs)
     def set_folder(self,path):
-        if Path(path)==self.folder:return
-        self.save_prefs(folder=str(path));self.forget()
+        if Path(path)!=self.folder:self.save_prefs(folder=str(path));self.forget()
     def set_game(self,game):self.game=game;self.save_prefs();self.forget()
-    def forget(self):
-        self.segments=[];self.rows={};self.stamps={};self.scan_state={};self.last=None;self.rebuild();self.poll()
-    def set_config(self,**values):
-        if all(self.config.get(k)==v for k,v in values.items()):return
-        self.config.update(values)
-        if self.config['before']+self.config['after']==0:self.config['after']=.25
-        atomic_json(APP_ROOT/'cut-settings.json',self.config);self.settle.start()
-    def recalculate(self):
-        """Cut settings changed: refresh the clip list in the background once the slider rests."""
-        if self.busy():self.settle.start();return
-        if self.scan_state:self.launch('preview')
+    def forget(self):self.found=[];self.others=[];self.stamps={};self.scan_state={};self.trouble='';self.rebuild();self.poll()
+    def set_config(self,**values):self.config.update(values);atomic_json(APP_ROOT/'cut-settings.json',self.config)
+    def set_style(self,**values):
+        self.style.update(values);atomic_json(style_config.SETTINGS,self.style)
+        if 'before_first_bullet' in values or 'after_knock' in values:self.rebuild()
+        if 'minimum_damage' in values or 'max_kill_seconds' in values:
+            if self.found and not self.busy():self.launch_cuts()   # only the best picks change, and the slow part is remembered
+    def songs(self):return [s for s in self.style['songs'] if s and Path(s).is_file()]
 
     # ----- clips -----
     def rebuild(self):
-        plan={'segments':self.segments,'settings':{'fps':self.config.get('fps',60)},'game':self.game};kept,_=apply_edits(plan,[],self.edits);order={s['id']:n for n,s in enumerate(kept['segments'])}
-        everything=self.segments+[s for s in self.edits.get('manual_clips',[]) if s.get('game','apex')==self.game];clips=[]
-        for original in everything:
-            clip=dict(original);clip['id']=clip_id(original);change=self.edits.get('clips',{}).get(clip['id'],{})
-            clip.update({k:float(v) for k,v in change.items() if k in ('in','out')});clip['kept']=clip['id'] in order;clip['trimmed']='in' in change
-            events=[r for r in self.rows.get(Path(clip['file']).name,[]) if original['in']-.01<=r['event_seconds']<=original['out']+.01];clip['events']=events
-            damage=[r['damage'] for r in events if r.get('damage')];clip['damage']=max(damage) if damage else None;clip['count']=max(1,sum(r['event_type']=='knock' for r in events));clip['when']=recorded(clip['file'])
-            clip['moment']=events[0]['event_seconds'] if events else clip.get('anchor',(clip['in']+clip['out'])/2);clip['length']=clip['out']-clip['in'];clips.append(clip)
-        last=len(order);self.clips=sorted(clips,key=lambda c:(order.get(c['id'],last),)) if self.edits.get('order') else clips;self.clips_changed.emit()
-    def kept(self):return [c for c in self.clips if c['kept']]
+        before,after=self.style['before_first_bullet'],self.style['after_knock'];chosen=set(self.picks);clips=[]
+        for c in (self.found if self.game=='apex' else self.others)+[m for m in self.manual if m.get('game','apex')==self.game]:
+            c=dict(c);limit=c['duration'];start,end=(c['cut'] if c.get('cut') else (max(0,c['first']-before),min(limit,c['knock']+after)));trim=self.trims.get(c['id'])
+            if trim:start,end=trim
+            c.update({'in':start,'out':end},source_duration=limit,picked=c['id'] in chosen,trimmed=bool(trim),length=end-start,when=recorded(c['file']),moment=c['knock']);clips.append(c)
+        self.clips=clips;self.clips_changed.emit()
     def find(self,key):return next((c for c in self.clips if c['id']==key),None)
-    def save_edits(self,remember=True):
-        if remember:self.past=self.past[-49:]+[self.saved]
-        self.saved=json.dumps(self.edits);atomic_json(DATA/'edit-decisions.json',self.edits);self.rebuild()
-    def undo(self):
-        if self.past:self.edits=json.loads(self.past.pop());self.save_edits(False);return True
-        return False
-    def toggle(self,keys):
-        keys=list(keys);keep=not all(self.find(k)['kept'] for k in keys if self.find(k))
-        for key in keys:self.edits.setdefault('clips',{}).setdefault(key,{})['enabled']=keep
-        if keys:self.save_edits()
+    def picked(self):return [c for c in self.clips if c['picked']]
+    def save_picks(self):atomic_json(PICKS,dict(picked=self.picks,trims=self.trims,manual=self.manual));self.rebuild()
+    def toggle(self,key):
+        self.picks.remove(key) if key in self.picks else self.picks.append(key);self.save_picks()
+    def pick_best(self):
+        """The app's own choice: clean, fast, one-magazine kills, minus clips deleted from earlier edits."""
+        best=[];total=0
+        for c in sorted((c for c in self.clips if c.get('best')),key=lambda c:-c['score']):
+            if total+c['length']<=180:best.append(c['id']);total+=c['length']   # about one song
+        self.picks=list(dict.fromkeys(self.picks+best));self.save_picks();return len(best)
+    def clear(self):
+        here={c['id'] for c in self.clips};self.picks=[k for k in self.picks if k not in here];self.save_picks()
     def trim(self,key,start,end):
         clip=self.find(key)
-        if not clip:return
-        limit=float(clip.get('source_duration',end));start=max(0,min(start,limit));end=max(start+.1,min(end,limit));change=self.edits.setdefault('clips',{}).setdefault(key,{});change.update({'in':round(start,3),'out':round(end,3)});change.setdefault('enabled',True);self.save_edits()
-    def untrim(self,key):
-        change=self.edits.get('clips',{}).get(key,{});change.pop('in',None);change.pop('out',None);self.save_edits()
-    def move(self,key,step):
-        ids=[c['id'] for c in self.kept()]
-        if key not in ids:return
-        at=ids.index(key);to=max(0,min(len(ids)-1,at+step))
-        if to!=at:ids.insert(to,ids.pop(at));self.edits['order']=ids;self.save_edits()
+        if clip:start=max(0,min(start,clip['source_duration']-.2));self.trims[key]=[round(start,3),round(max(start+.2,min(end,clip['source_duration'])),3)];self.save_picks()
+    def untrim(self,key):self.trims.pop(key,None);self.save_picks()
     def add_manual(self,path,moment,duration):
-        clip={'id':uuid.uuid4().hex[:16],'file':str(path),'in':max(0,moment-self.config['before']),'out':min(duration,moment+self.config['after']),'source_duration':duration,'anchor':moment,'manual':True,'game':self.game,'label':'Manual clip','note':'Manually selected range','zoom':1}
-        self.edits.setdefault('manual_clips',[]).append(clip);self.save_edits();return clip['id']
+        key=uuid.uuid4().hex[:16];self.manual.append(dict(id=key,file=str(path),first=max(0,moment-2),knock=moment,damage=None,duration=duration,info=dict(duration=duration,width=0,height=0),game=self.game,manual=True,score=0,clock=0));self.picks.append(key);self.save_picks();return key
 
     # ----- background jobs -----
-    def scanning(self):return bool(self.scan and self.scan.poll() is None) or (not self.editing() and scan_control.active())
-    def editing(self):return bool(self.edit and self.edit.poll() is None)
-    def busy(self):return self.editing() or self.scanning()
+    def running(self,process):return bool(process and process.poll() is None)
+    def busy(self):return self.running(self.scan) or self.running(self.edit) or scan_control.active()
+    def exporting(self):return self.doing=='export' and self.running(self.edit)
     def command(self,flag,script):return [sys.executable,flag] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).with_name(script))]
     def spawn(self,command,log):
         DATA.mkdir(exist_ok=True)
         with (DATA/log).open('a',encoding='utf-8') as out:
             return subprocess.Popen(command,stdout=out,stderr=out,creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS,env={**os.environ,'PYINSTALLER_RESET_ENVIRONMENT':'1'})
-    def launch(self,mode='scan'):
-        """mode: scan, preview (recalculate) or export (new timeline)."""
+    def find_kills(self):
         if self.busy():return False
-        if mode=='scan' and not ready(self.game):self.message.emit('Show me your kill icon first: open a recording, stop on your own kill, then choose Mark kill icon.');return False
+        if not ready(self.game):self.message.emit('First show the app your kill icon: open Settings, choose Add a clip by hand, stop on your own kill, then press Mark kill icon.');return False
         if not self.folder.is_dir():self.message.emit('Choose the folder your recordings are in.');return False
-        workers=int(self.config.get('manual_workers') or 0) or {'Fast':min(8,max(1,(os.cpu_count() or 2)//2)),'Balanced':4,'Low load':1}.get(self.prefs.get('speed','Fast'),4)
-        command=self.command('--scan','knock_cutter.py')+['--folder',str(self.folder),'--game',self.game,'--cache',str(DATA/'scan-cache'),'--output',str(OUTPUT),'--workers',str(workers),'--name',self.name]
-        command+={'preview':['--preview-only'],'export':['--rebuild-only']}.get(mode,[]);self.mode=mode;self.watching_edit=False
-        self.scan=self.spawn(command,'launcher.log');self.poll();return True
-    def make_edit(self):
-        if self.game!='apex':self.message.emit('Make my edit reads the Apex ammo counter, so it only works for Apex. Export a timeline for other games.');return False
-        if not any(Path(s).is_file() for s in style_config.load_style()['songs'] if s):self.message.emit('Choose a song first, under My style.');return False
-        self.after_scan=self.launch('scan');return self.after_scan
-    def start_edit(self):
-        self.after_scan=False;style_config.STATUS.unlink(missing_ok=True);self.edit_state={};self.stamps.pop('edit',None);self.watching_edit=True
-        self.edit=self.spawn(self.command('--auto-edit','style_edit.py')+['--folder',str(self.folder),'--name',self.name],'edit.log')
+        workers=int(self.config.get('manual_workers') or 0) or {'Fast':min(8,max(1,(os.cpu_count() or 2)//2)),'Balanced':4,'Low load':1}.get(self.prefs.get('speed','Fast'),4);self.trouble='';self.doing='scan'
+        self.scan=self.spawn(self.command('--scan','knock_cutter.py')+['--folder',str(self.folder),'--game',self.game,'--cache',str(DATA/'scan-cache'),'--output',str(OUTPUT),'--workers',str(workers),'--name',self.name,'--no-export'],'launcher.log');self.poll();return True
+    def run_edit(self,doing,*extra):
+        style_config.STATUS.unlink(missing_ok=True);self.edit_state={};self.stamps.pop('edit',None);self.doing=doing;self.trouble='';self.edit=self.spawn(self.command('--auto-edit','style_edit.py')+['--folder',str(self.folder),*extra],'edit.log');self.poll()
+    def launch_cuts(self):self.run_edit('cuts','--cuts')
+    def export(self,outputs,style=None):
+        """Makes exactly the picked clips into the chosen outputs."""
+        clips=self.picked()
+        if self.busy() or not clips or not outputs:return False
+        extra=dict(style or {})
+        if self.game!='apex':extra['blur_names']=False    # the blur covers Apex's own name and kill feed spots
+        job=dict(name=self.name,outputs=list(outputs),style=extra,clips=[{k:c.get(k) for k in ('file','first','knock','damage','pause','liked','clock','info')}|({'in':c['in'],'out':c['out']} if c['trimmed'] or c.get('cut') else {}) for c in clips])
+        atomic_json(DATA/'export-job.json',job);self.run_edit('export','--job',str(DATA/'export-job.json'));return True
     def stop(self):
-        self.after_scan=False
         if self.busy():scan_control.STOP.write_text('User requested Stop',encoding='utf-8')
     def newer(self,name,path):
         try:stamp=path.stat().st_mtime_ns
@@ -143,36 +130,45 @@ class Core(QObject):
         here=str(self.folder.resolve())
         if self.newer('scan',DATA/'scan-status.json'):
             data=read(DATA/'scan-status.json',{});self.scan_state=data if data.get('folder')==here and data.get('game',self.game)==self.game else {}
-        if self.newer('preview',DATA/'preview.json'):
+        if self.newer('cuts',DATA/'cuts.json'):
+            data=read(DATA/'cuts.json',{})
+            if data.get('folder')==here:self.found=data['clips'];self.rebuild()
+        if self.game!='apex' and self.newer('preview',DATA/'preview.json'):
             data=read(DATA/'preview.json',{})
-            if data.get('folder')==here and data.get('game','apex')==self.game:
-                rows={}
-                for row in data.get('rows',[]):rows.setdefault(row['recording'],[]).append(row)
-                segments=data.get('segments',[])
-                if segments!=self.segments or rows!=self.rows:self.segments,self.rows=segments,rows;self.rebuild()
-        if self.watching_edit and self.newer('edit',style_config.STATUS):
-            self.edit_state=read(style_config.STATUS,{})
-            if self.edit_state.get('stage')=='done':self.edit_finished.emit(self.edit_state['result'])
-        scanning=self.scanning()
-        if self.after_scan and not scanning:
-            if self.scan_state.get('stage') in ('finished','finished_with_errors','ready'):self.start_edit()
-            else:self.after_scan=False
-        status=self.describe(scanning)
+            if data.get('folder')==here and data.get('game')==self.game:self.others=[self.other(s) for s in data.get('segments',[])];self.rebuild()
+        if self.newer('edit',style_config.STATUS) and self.doing in ('cuts','export'):
+            self.edit_state=read(style_config.STATUS,{});stage=self.edit_state.get('stage')
+            if self.doing=='export' and stage=='done':self.doing=None;self.exported.emit(self.edit_state['result'])
+            elif stage=='stopped':
+                if self.doing=='export':self.failed.emit('')
+                self.doing=None
+            elif stage=='error':self.fail(self.edit_state.get('text') or 'Something went wrong.')
+            elif stage=='cuts_done':self.doing=None
+        if self.doing=='scan' and not self.running(self.scan):
+            stage=self.scan_state.get('stage');self.doing=None
+            if stage in ('finished','finished_with_errors','ready'):
+                if self.game=='apex' and not scan_control.STOP.exists():self.launch_cuts();return
+            elif stage=='error':self.trouble=self.scan_state.get('message','')
+        elif self.doing in ('cuts','export') and not self.running(self.edit) and self.edit_state.get('stage') not in ('done','cuts_done','stopped','error'):self.fail('It stopped unexpectedly. Try again.')
+        status=self.describe()
         if status!=self.last:self.last=status;self.status_changed.emit(status)
-    def describe(self,scanning):
-        editing=self.editing()
-        if self.watching_edit:
-            s=self.edit_state;stage=s.get('stage','choosing')
-            if not editing and stage not in ('done','stopped','error'):return dict(kind='error',title=EDITING['error'],detail='Open the log under Settings to see why.',part=None,busy=False)
-            return dict(kind='edit' if editing else stage,title=EDITING.get(stage,'Making your edit'),detail=s.get('text',''),part=s.get('part',0) if stage not in ('stopped','error') else None,busy=editing)
-        s=self.scan_state;stage=s.get('stage')
-        if scanning and getattr(self,'mode','scan')!='scan':return dict(kind='scan',title='Saving your timeline' if self.mode=='export' else 'Updating your clips',detail='',part=None,busy=True)
-        if scanning:
-            total=s.get('total_recordings',0);done=s.get('completed_recordings',0);detail=f'{done} of {total} recordings' if total else 'Looking through the folder'
-            if s.get('eta_seconds') and stage=='scanning':detail+=f'  ·  about {clock(s["eta_seconds"])} left'
-            return dict(kind='scan',title=STAGES['scanning'],detail=detail+('  ·  your edit starts next' if self.after_scan else ''),part=done/total if total else 0,busy=True)
-        if stage:return dict(kind='error' if stage=='error' else 'idle',title=STAGES.get(stage,'Ready'),detail=s.get('message','') if stage in ('error','empty') else f'{s.get("completed_recordings",0)} recordings checked',part=None,busy=False)
-        return dict(kind='idle',title='Ready',detail='Scan your recordings to find your knocks',part=None,busy=False)
+    def fail(self,text):
+        was,self.doing=self.doing,None
+        if was=='export':self.failed.emit(text)
+        else:self.trouble=text
+    def other(self,s):
+        moment=s.get('anchor',(s['in']+s['out'])/2);return dict(id=s.get('id') or f'{Path(s["file"]).name}{moment}',file=s['file'],first=max(s['in'],moment-1),knock=min(s['out']-.05,moment),cut=[s['in'],s['out']],damage=None,duration=float(s.get('source_duration',s['out'])),info=dict(duration=float(s.get('source_duration',s['out'])),width=0,height=0),score=0,clock=0,best=True)
+    def describe(self):
+        if self.doing=='export':
+            part=self.edit_state.get('part',0);return dict(kind='export',title='Making your video',detail=self.edit_state.get('text','Starting'),part=part,busy=True)
+        if self.doing=='cuts':return dict(kind='find',title='Finding where each kill starts and ends',detail=self.edit_state.get('text','') if self.edit_state.get('stage')=='analyzing' else '',part=self.edit_state.get('part',0) if self.edit_state.get('stage')=='analyzing' else 0,busy=True)
+        s=self.scan_state
+        if self.doing=='scan':
+            total=s.get('total_recordings',0);done=s.get('completed_recordings',0);detail=f'{done} of {total} recordings' if total else ''
+            if s.get('eta_seconds') and s.get('stage')=='scanning':detail+=f', about {clock(s["eta_seconds"])} left'
+            return dict(kind='find',title='Looking for your kills',detail=detail,part=done/total if total else 0,busy=True)
+        if self.trouble:return dict(kind='error',title='That did not work',detail=self.trouble,part=None,busy=False)
+        return dict(kind='idle',title='',detail='',part=None,busy=False)
 
     # ----- finished work -----
     @staticmethod
@@ -180,10 +176,8 @@ class Core(QObject):
         found=[]
         for path in style_config.output_folder(style_config.load_style()).glob('*/edit.json'):
             data=read(path,{}).get('result')
-            if data and Path(data['video']).is_file():data['when']=path.stat().st_mtime;found.append(data)
+            if data and Path(data['folder']).is_dir():data['when']=path.stat().st_mtime;found.append(data)
         return sorted(found,key=lambda d:d['when'],reverse=True)
-    @staticmethod
-    def timelines():return history(OUTPUT)
     def capcut_folder(self):return capcut_draft.projects(self.prefs.get('capcut',''))
     def send_to_capcut(self,folders):
         """How many projects were new to CapCut, or None without CapCut. One already there is left alone, edits and all."""

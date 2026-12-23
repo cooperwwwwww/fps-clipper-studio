@@ -22,11 +22,11 @@ from style_config import STATUS,SETTINGS,STYLE,load_style,output_folder
 def frames(seconds):return int(round(seconds*FPS))
 
 # ---------- choosing clips ----------
-def candidates(folder,style,cache=None):
-    """Scanned knocks, minus the clips removed in the editor."""
+def candidates(folder,style,cache=None,everything=False):
+    """Scanned knocks, minus the clips removed in the editor. everything=True keeps those and low damage too."""
     import knock_cutter
     from edit_model import apply_edits
-    folder=Path(folder).resolve();files=sorted(p for p in folder.glob('*') if p.is_file() and p.suffix.lower() in ('.mp4','.mkv','.mov','.webm'))
+    folder=Path(folder).resolve();files=sorted(p for p in (folder.rglob('*') if everything and knock_cutter.settings().get('recursive') else folder.glob('*')) if p.is_file() and p.suffix.lower() in ('.mp4','.mkv','.mov','.webm'))
     records=knock_cutter.cached_records(files,Path(cache or APP_ROOT/'data'/'scan-cache'))
     options=knock_cutter.options(knock_cutter.settings());options.update(minimum=0,include_knocks=True,include_kills=True,allow_unknown=True)
     try:decisions=json.loads((APP_ROOT/'data'/'edit-decisions.json').read_text(encoding='utf-8'))
@@ -39,10 +39,10 @@ def candidates(folder,style,cache=None):
         for event in knock_cutter.knocks(record):
             if event['kind']!='knock':continue
             if re.search(r'ASS|SSIST',event['text'].upper().split('KNOCK')[0]):skipped['assist']+=1;continue
-            if any(s['file']==record['file'] and s['in']<=event['t']<=s['out'] for s in removed):skipped['removed by you']+=1;continue
+            if not everything and any(s['file']==record['file'] and s['in']<=event['t']<=s['out'] for s in removed):skipped['removed by you']+=1;continue
             damage=event.get('damage')
             # Unknown damage is read again from the settled banner during analysis.
-            if damage is not None and damage<style['minimum_damage']:skipped['low damage']+=1;continue
+            if not everything and damage is not None and damage<style['minimum_damage']:skipped['low damage']+=1;continue
             result.append(dict(file=record['file'],t=event['t'],damage=damage,info=record['info']))
     return result,skipped,len(records)
 
@@ -93,12 +93,12 @@ def solve(clips,at,beat,phase,style,end=None):
     most=max(3,frames(style['before_first_bullet']));leads=range(max(1,most-6),most+1);hold=frames(style['after_knock']);holds=range(max(6,hold-4),hold+4)
     states={at:(0.,None)}
     for clip in clips:
-        length=frames(kill(clip));fresh={}
+        length=frames(kill(clip));fresh={};mine=clip.get('fixed');clip_leads=(mine[0],) if mine else leads;clip_holds=(mine[1],) if mine else holds
         for position,(cost,history) in states.items():
-            for lead in leads:
+            for lead in clip_leads:
                 off=(((position+lead+length)/FPS-phase)/beat)%1;miss=min(off,1-off)*beat
-                for tail in holds:
-                    stop=position+lead+length+tail;price=cost+miss*10+(most-lead)*.05+abs(tail-hold)*.05
+                for tail in clip_holds:
+                    stop=position+lead+length+tail;price=cost+miss*10+(0 if mine else (most-lead)*.05+abs(tail-hold)*.05)
                     if stop not in fresh or price<fresh[stop][0]:fresh[stop]=(price,(history,lead,tail))
         states=dict(sorted(fresh.items(),key=lambda item:item[1][0])[:40 if end is None else 600])
     stop=min(states,key=(lambda s:states[s][0]) if end is None else (lambda s:states[s][0]+abs(s-end)*.4))
@@ -106,7 +106,7 @@ def solve(clips,at,beat,phase,style,end=None):
     while history:history,lead,tail=history;picks.append((lead,tail))
     return stop,picks[::-1]
 
-def span(clip,style):return kill(clip)+style['before_first_bullet']+style['after_knock']
+def span(clip,style):return kill(clip)+sum(clip['fixed'])/FPS if clip.get('fixed') else kill(clip)+style['before_first_bullet']+style['after_knock']
 
 def openers(clips,wanted,count,style):
     """Strong opening clips whose total length ends where the logo has to start."""
@@ -146,7 +146,7 @@ def arrange(clips,songs,style,logo_frames,limit=None):
             stop=frames(sum(span(c,style) for c in opening))
             for _ in range(4):lead_in=max(0,drop-(stop+logo_frames)/FPS);stop,picks=solve(opening,0,beat,(phase-lead_in)%beat,style)
         else:stop,picks=solve(opening,0,beat,phase%beat,style,end=want)
-        if fixed and 0<abs(want-stop)<=6:lead,tail=picks[-1];picks[-1]=(lead,tail+want-stop);stop=want
+        if fixed and 0<abs(want-stop)<=6 and not opening[-1].get('fixed'):lead,tail=picks[-1];picks[-1]=(lead,tail+want-stop);stop=want
         if not fixed and drop:lead_in=max(0,drop-(stop+logo_frames)/FPS)
         sequence+=list(zip(opening,picks));position=stop
     logo_at=position if logo_frames else None;position+=logo_frames
@@ -154,7 +154,7 @@ def arrange(clips,songs,style,logo_frames,limit=None):
     index=0;song_index=0;shift=-lead_in
     while index<len(rest):
         song=songs[song_index] if songs else None;until=(song['end']+shift)*FPS if song and song_index+1<len(songs) else None;batch=[];length=position
-        while index<len(rest) and (until is None or length<until):batch.append(rest[index]);length+=frames(span(rest[index],style));index+=1
+        while index<len(rest) and (until is None or length+frames(span(rest[index],style))<=until+24):batch.append(rest[index]);length+=frames(span(rest[index],style));index+=1
         beat,phase=(song['beat'],(song['phase']+shift)%song['beat']) if song else (.5,0.)
         position,picks=solve(batch,position,beat,phase,style);sequence+=list(zip(batch,picks))
         if index<len(rest):song_index+=1;shift=position/FPS;music.append(dict(path=songs[song_index]['path'],start=0.,at=position,level=songs[song_index]['level']))
@@ -163,6 +163,7 @@ def arrange(clips,songs,style,logo_frames,limit=None):
         if logo_frames and n==len(opening):at+=logo_frames
         size=frames(kill(clip));source=max(0,clip['first']-lead/FPS)
         clips_out.append(dict(file=clip['file'],source=source,frames=lead+size+tail,at=at,knock=lead+size,lead=lead,hold=tail,damage=clip['damage'],width=clip['info']['width'],height=clip['info']['height'],limit=clip['info']['duration']));at+=lead+size+tail
+    if logo_frames and len(sequence)<=len(opening):at+=logo_frames;style={**style,'end_logo':False}   # few clips: the logo itself is the ending
     ending=at if logo_frames and style['end_logo'] and not limit else None;total=at+(logo_frames if ending is not None else 0)
     if songs and not limit:
         # Let the last song reach its next natural break, up to four seconds after the picture ends.
@@ -204,7 +205,7 @@ class Renderer:
         out=subprocess.run([FFMPEG,'-hide_banner','-nostdin','-loglevel','error','-i',str(path),'-map','0:v:0','-c','copy','-f','framecrc','-'],capture_output=True,creationflags=FLAGS,timeout=60).stdout
         return sum(line[:1]==b'0' for line in out.splitlines())
     def step(self,text):
-        with self.lock:self.done+=1;self.progress(self.done/self.total,text)
+        with self.lock:self.done+=1;self.progress(self.done/self.total,f'Clip {self.done} of {self.total}')
     def clip(self,clip,n,media):
         before=min(HANDLE,int(clip['source']*FPS));size=clip['frames'];whole=before+size+HANDLE;length=whole/FPS;clip.update(media=str(media/f'{n+1:03d}.mov'),start=before,length=whole)
         exact=self.work/f'main-{n:03d}.mov';look='lut3d=look.cube,' if self.style['color_look'] else ''
@@ -247,7 +248,7 @@ class Renderer:
         total=plan['frames']/FPS;args=['-f','concat','-safe','0','-i',listing.name];graph=[];names='[0:a]'
         for i,m in enumerate(plan['music']):
             stop=plan['music'][i+1]['at']/FPS if i+1<len(plan['music']) else total;length=stop-m['at']/FPS;fade=quiet_end if i+1==len(plan['music']) else .4;begin=.35 if m['start']>.1 else .02
-            m['gain']=round(self.style['loudness']-1.0-m['level'],1);args+=['-ss',f'{m["start"]:.4f}','-t',f'{length:.4f}','-i',m['path']]
+            args+=['-ss',f'{m["start"]:.4f}','-t',f'{length:.4f}','-i',m['path']]
             graph.append(f'[{i+1}:a]aresample=48000,aformat=channel_layouts=stereo,volume={m["gain"]}dB,afade=t=in:d={begin},afade=t=out:st={max(0,length-fade):.3f}:d={fade},adelay={round(m["at"]/FPS*1000)}:all=1[m{i}]');names+=f'[m{i}]'
         graph.append(f'{names}amix=inputs={len(plan["music"])+1}:normalize=0:duration=first,alimiter=limit=0.89:level=0[a]')
         self.run([*args,'-filter_complex',';'.join(graph),'-map','0:v','-map','[a]','-c:v','copy','-c:a','aac','-b:a','320k','-t',f'{total:.6f}','-movflags','+faststart',str(target)],timeout=900,tries=1)
@@ -275,6 +276,7 @@ def write_timeline(plan,logo,target,name):
                 stop=plan['music'][i+1]['at'] if i+1<len(plan['music']) else plan['frames'];length=min(stop-m['at'],int((m['duration']-m['start'])*FPS))
                 s=E(item,'asset-clip',ref=f's{i}',lane='-1',name=Path(m['path']).stem,offset=t(c['start']+m['at']),start=t(frames(m['start'])),duration=t(length),audioRole='music');E(s,'adjust-volume',amount=f'{m["gain"]}dB')
         E(item,'marker',start=t(c['start']+c['knock']),duration='1/60s',value=f'knock · {c["damage"]} damage')
+    if not placed:put_logo(plan['logo_at'],'Logo')
     if plan['ending'] is not None:put_logo(plan['ending'],'End logo')
     ET.indent(root);Path(target).write_bytes(b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n'+ET.tostring(root,encoding='utf-8'))
 
@@ -295,52 +297,100 @@ def make(folder,style=None,report=lambda **k:None,name=None,cache=None,limit_cli
     def analyzing(done,total,text):stop_requested();report(stage='analyzing',text=f'{text} · {done} of {total}',part=.03+.32*done/total)
     events=style_analyze.analyze(events,analyzing,memory=APP_ROOT/'data'/'moments.json');clips,why=choose(events,style)
     if not clips:raise ValueError('No clean kills matched your rules. Try a lower damage minimum in My style.')
-    report(stage='music',text='Finding the beat and the drop',part=.36);music=[style_music.song(s) for s in songs]
-    logo=Path(style['logo']) if style['logo'] else ASSETS/'logo.mp4'
-    if not logo.is_file():raise ValueError('Your logo file was not found. Choose it again under My style.')
+    result=build(clips,style,songs,('video','tiktok','capcut','resolve') if style['make_tiktok'] else ('video','capcut','resolve'),name,report,started)
+    result.update(recordings=recordings,skipped={**skipped,**why});return result
+
+def build(clips,style,songs,outputs,name,report,started=None):
+    """Renders the given clips. outputs: any of video, tiktok, capcut, resolve."""
     import media as media_tools
+    started=started or time.time();outputs=set(outputs);report(stage='music',text='Finding the beat',part=.36 if started<time.time()-1 else .02);music=[style_music.song(s) for s in songs]
+    logo=Path(style['logo']) if style['logo'] else ASSETS/'logo.mp4'
+    if not logo.is_file():raise ValueError('Your logo file was not found. Choose it again in Settings.')
     logo_frames=min(480,frames(media_tools.probe(logo)['duration'])) if int(style['logo_after_clips'])>0 else 0
-    plan=arrange(clips,music,style,logo_frames);used={(c['file'],round(c['source']+c['lead']/FPS,2)) for c in plan['clips']};best=[c for c in clips if any(c['file']==f and abs(c['first']-t)<.02 for f,t in used)]
-    short=arrange(best,music,style,logo_frames,limit=float(style['tiktok_seconds'])) if style['make_tiktok'] else None
+    if len(clips)<=int(style['logo_after_clips']):style={**style,'end_logo':False}
+    songs_for=music
+    if music and not style['fit_to_song']:
+        # Nothing is left out, so start the song again if the clips outlast it.
+        need=sum(span(c,style) for c in clips)+2*logo_frames/FPS;once=sum(m['end'] for m in music);songs_for=music*(1+int(need//max(1,once-15)))
+    plan=arrange(clips,songs_for,style,logo_frames);short=None;files=bool(outputs&{'video','capcut','resolve'})
+    if 'tiktok' in outputs:
+        used={(c['file'],round(c['source']+c['lead']/FPS,2)) for c in plan['clips']};best=[c for c in clips if any(c['file']==f and abs(c['first']-t)<.02 for f,t in used)]
+        short=arrange(best,music,style,logo_frames,limit=float(style['tiktok_seconds']))
     lengths={m['path']:m['duration'] for m in music}
     for p in filter(None,(plan,short)):
-        for m in p['music']:m['duration']=lengths[m['path']];m['path']=str(Path(m['path']).resolve())
+        for m in p['music']:m['duration']=lengths[m['path']];m['path']=str(Path(m['path']).resolve());m['gain']=round(style['loudness']-1.0-m['level'],1)
     label=re.sub(r'[^\w -]','',name or 'My Edit').strip() or 'My Edit';stamp=datetime.now().strftime('%Y-%m-%d %H-%M');root=output_folder(style);home=root/f'{label} {stamp}';n=2
     while home.exists():home=root/f'{label} {stamp} ({n})';n+=1
-    clip_folder=home/'clips';clip_folder.mkdir(parents=True);work=home/'working'
+    clip_folder=home/'clips';home.mkdir(parents=True);work=home/'working'
     try:
-        size=sum(c['frames'] for c in plan['clips'])/FPS;need=2.2*(size/60+len(plan['clips'])*1.5/60)*.75+.6
-        if shutil.disk_usage(home).free/1024**3<need+3:raise ValueError(f'Not enough free space. This edit needs about {need+3:.0f} GB.')
-        render=Renderer(work,style,lambda part,text:report(stage='rendering',text=text,part=.38+.52*part));render.total=len(plan['clips'])+(len(short['clips']) if short else 0)
-        saved_logo=clip_folder/'logo.mov'
-        if logo_frames:shutil.move(render.logo(logo,logo_frames,2560,1440),saved_logo);shutil.copy2(saved_logo,work/'logo-1440.mov')
-        with ThreadPoolExecutor(render.workers) as pool:parts=list(pool.map(lambda x:render.clip(x[1],x[0],clip_folder),enumerate(plan['clips'])))
-        video=home/f'{label}.mp4';report(stage='joining',text='Joining the video and mixing the music',part=.91);render.join(plan,parts,work/'logo-1440.mov',(2560,1440),video,2.5)
-        tiktok=None
+        size=sum(c['frames'] for c in plan['clips'])/FPS;need=(2.2*(size/60+len(plan['clips'])*1.5/60)*.75 if files else 0)+.6
+        if shutil.disk_usage(home).free/1024**3<need+3:raise ValueError(f'Not enough free space. This export needs about {need+3:.0f} GB.')
+        begin=.38 if started<time.time()-3 else .04;render=Renderer(work,style,lambda part,text:report(stage='rendering',text=text,part=begin+(.90-begin)*part));render.total=(len(plan['clips']) if files else 0)+(len(short['clips']) if short else 0)
+        saved_logo=clip_folder/'logo.mov';video=tiktok=timeline=None;capcut=[]
+        if files:
+            clip_folder.mkdir()
+            if logo_frames:shutil.move(render.logo(logo,logo_frames,2560,1440),saved_logo);shutil.copy2(saved_logo,work/'logo-1440.mov')
+            with ThreadPoolExecutor(render.workers) as pool:parts=list(pool.map(lambda x:render.clip(x[1],x[0],clip_folder),enumerate(plan['clips'])))
+        if 'video' in outputs:video=home/f'{label}.mp4';report(stage='joining',text='Joining the video and adding the music',part=.91);render.join(plan,parts,work/'logo-1440.mov',(2560,1440),video,2.5)
         if short:
             tall_logo=render.logo(logo,logo_frames,1080,1920) if logo_frames else None
             with ThreadPoolExecutor(render.workers+1) as pool:tall=list(pool.map(lambda x:render.tall(x[1],x[0]),enumerate(short['clips'])))
-            tiktok=home/f'{label} TikTok.mp4';report(stage='joining',text='Joining the TikTok version',part=.96);render.join(short,tall,tall_logo,(1080,1920),tiktok,1.5)
-        timeline=home/f'{label}.fcpxml';write_timeline(plan,saved_logo,timeline,f'{label} {stamp}')
-        cover=home/'cover.jpg'
-        try:render.run(['-ss',f'{(plan["clips"][0]["knock"]-6)/FPS:.3f}','-i',str(video),'-frames:v','1','-vf','scale=1280:-2','-q:v','3',str(cover)],tries=1)
+            tiktok=home/f'{label} TikTok.mp4';report(stage='joining',text='Joining the TikTok',part=.96);render.join(short,tall,tall_logo,(1080,1920),tiktok,1.5)
+        report(stage='joining',text='Saving',part=.99);cover=home/'cover.jpg'
+        try:render.run(['-ss',f'{((short if tiktok and not files else plan)["clips"][0]["knock"]-6)/FPS:.3f}','-i',str(video or tiktok or work/'main-000.mov'),'-frames:v','1','-vf','scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720','-q:v','3',str(cover)],tries=1)
         except RuntimeError:cover=None
-        report(stage='joining',text='Writing the CapCut project',part=.99);capcut=[str(capcut_draft.from_edit(plan,saved_logo,home/'CapCut',f'{label} {stamp}',cover=cover))]
-        if short:capcut.append(str(capcut_draft.from_edit(short,saved_logo,home/'CapCut',f'{label} {stamp} TikTok',clips=plan['clips'],cover=cover)))
-        result=dict(capcut=capcut,folder=str(home),video=str(video),tiktok=str(tiktok) if tiktok else None,timeline=str(timeline),clips=len(plan['clips']),seconds=round(plan['frames']/FPS,1),tiktok_clips=len(short['clips']) if short else 0,
-                    recordings=recordings,skipped={**skipped,**why},left_out_for_song=plan['left_out'],took=round(time.time()-started),longest_kill=round(max((c['knock']-c['lead'])/FPS for c in plan['clips']),2))
+        if 'resolve' in outputs:timeline=home/f'{label}.fcpxml';write_timeline(plan,saved_logo,timeline,f'{label} {stamp}')
+        if 'capcut' in outputs:
+            capcut.append(str(capcut_draft.from_edit(plan,saved_logo,home/'CapCut',f'{label} {stamp}',cover=cover)))
+            if short:capcut.append(str(capcut_draft.from_edit(short,saved_logo,home/'CapCut',f'{label} {stamp} TikTok',clips=plan['clips'],cover=cover)))
+        if not outputs&{'capcut','resolve'}:shutil.rmtree(clip_folder,ignore_errors=True)   # only a project needs the separate clips
+        shown=plan if files else short
+        result=dict(capcut=capcut,folder=str(home),name=label,video=str(video) if video else None,tiktok=str(tiktok) if tiktok else None,timeline=str(timeline) if timeline else None,clips=len(shown['clips']),seconds=round(shown['frames']/FPS,1),tiktok_clips=len(short['clips']) if short else 0,tiktok_seconds=round(short['frames']/FPS,1) if short else 0,
+                    left_out_for_song=plan['left_out'],took=round(time.time()-started),longest_kill=round(max((c['knock']-c['lead'])/FPS for c in plan['clips']),2))
         atomic_json(home/'edit.json',dict(result=result,style=style,plan=plan,tiktok_plan=short));shutil.rmtree(work,ignore_errors=True);return result
     except BaseException:
         shutil.rmtree(home,ignore_errors=True);raise   # only this run's own unfinished folder
 
+# ---------- the pick screen ----------
+CUTS=APP_ROOT/'data'/'cuts.json';JOB=APP_ROOT/'data'/'export-job.json'
+def find_cuts(folder,report=lambda **k:None,cache=None,target=None):
+    """Every knock with its first bullet found, so the clip on screen is the clip that gets exported."""
+    import hashlib
+    style=load_style();events,skipped,recordings=candidates(folder,style,cache,everything=True)
+    def analyzing(done,total,text):stop_requested();report(stage='analyzing',text=f'{done} of {total}',part=done/total)
+    asked={id(e):e['t'] for e in events};events=style_analyze.analyze(events,analyzing,memory=APP_ROOT/'data'/'moments.json')
+    good,_=choose([dict(e) for e in events],style);clips=[]
+    for e in events:
+        match=next((g for g in good if g['file']==e['file'] and abs(g['knock']-e['knock'])<.2),None);bullet=e.get('bullet')
+        if match:first=match['first']
+        elif bullet and .1<e['knock']-e['first']<=6:first=e['first']
+        else:first=max(0,e['knock']-2)
+        c=dict(file=e['file'],first=first,knock=max(e['knock'],first+.05),damage=(match or e)['damage'],pause=bullet['pause'] if bullet else 0,liked=bool(match and match['liked']),clock=(style_analyze.recording_clock(e['file']) or 0)+e['knock'])
+        c.update(id=hashlib.sha256(f'{Path(e["file"]).name}|{asked[id(e)]:.2f}'.encode()).hexdigest()[:16],best=bool(match),score=round(score({**c,'damage':c['damage'] or 0}),2),duration=e['info']['duration'],info={k:e['info'][k] for k in ('duration','width','height')});clips.append(c)
+    atomic_json(target or CUTS,dict(folder=str(Path(folder).resolve()),recordings=recordings,clips=sorted(clips,key=lambda c:-c['clock'])));return clips
+def picked(job,report=lambda **k:None):
+    """Exports exactly the clips in the job, all of them."""
+    style={**load_style(),'fit_to_song':False,**job.get('style',{})};clips=[]
+    for c in job['clips']:
+        if not Path(c['file']).is_file():raise ValueError(f'{Path(c["file"]).name} was moved or deleted.')
+        c={'pause':0,'liked':False,'clock':0,**c,'damage':c.get('damage') or 0}
+        if c.get('in') is not None:
+            first=min(max(c['first'],c['in']),c['out']-.1);knock=min(max(c['knock'],first+.05),c['out']-.02);c.update(first=first,knock=knock);c['fixed']=(frames(first-c['in']),max(1,frames(c['out']-c['in'])-frames(first-c['in'])-frames(knock-first)))
+        clips.append(c)
+    if not clips:raise ValueError('Pick at least one clip first.')
+    songs=[s for s in style['songs'] if s and Path(s).is_file()]
+    return build(clips,style,songs,job['outputs'],job.get('name'),report)
+
 def main(arguments=None):
     import scan_control
-    parser=argparse.ArgumentParser();parser.add_argument('--folder',type=Path,required=True);parser.add_argument('--name',default='My Edit');args=parser.parse_args(arguments)
+    parser=argparse.ArgumentParser();parser.add_argument('--folder',type=Path,required=True);parser.add_argument('--name',default='My Edit');parser.add_argument('--cuts',action='store_true');parser.add_argument('--job',type=Path);args=parser.parse_args(arguments)
     lock=scan_control.acquire()
     if lock is None:return
     def report(**values):atomic_json(STATUS,{**values,'folder':str(args.folder.resolve()),'updated':time.time()})
     try:
-        scan_control.STOP.unlink(missing_ok=True);result=make(args.folder,report=report,name=args.name);report(stage='done',text=f'{result["clips"]} clips · {int(result["seconds"]//60)}:{int(result["seconds"]%60):02d}',part=1,result=result)
+        scan_control.STOP.unlink(missing_ok=True)
+        if args.cuts:find_cuts(args.folder,report);report(stage='cuts_done',text='',part=1);return
+        result=picked(json.loads(args.job.read_text(encoding='utf-8')),report) if args.job else make(args.folder,report=report,name=args.name);report(stage='done',text=f'{result["clips"]} clips · {int(result["seconds"]//60)}:{int(result["seconds"]%60):02d}',part=1,result=result)
     except Stopped:report(stage='stopped',text='Stopped. Nothing was saved.',part=0)
     except Exception as error:
         import traceback

@@ -1,16 +1,16 @@
-"""FPS Clipper Studio window."""
+"""FPS Clipper Studio window: pick clips, export, done."""
 import base64,ctypes,os,sys,threading
 os.environ.setdefault('QT_LOGGING_RULES','qt.multimedia.*=false')
 from datetime import datetime
 from pathlib import Path
-from PyQt6.QtCore import QByteArray,QEasingCurve,QPropertyAnimation,QRect,QRectF,Qt,QTimer,pyqtSignal
+from PyQt6.QtCore import QByteArray,QPropertyAnimation,QRectF,Qt,QTimer,pyqtSignal
 from PyQt6.QtGui import QColor,QGuiApplication,QIcon,QImage,QKeySequence,QPainter,QPen,QPixmap,QShortcut
-from PyQt6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QDoubleSpinBox,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSizePolicy,QSlider,QStackedWidget,QVBoxLayout,QWidget)
+from PyQt6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
 import capcut_draft,style_config
-from app_core import Core,DATA,DEFAULTS,GAMES,OUTPUT,SPEEDS,clock
+from app_core import Core,DATA,GAMES,SPEEDS,clock
 from app_widgets import *
-from export_store import atomic_json
-VERSION='5.0'
+VERSION='6.0'
+PICK,EXPORTS,SETTINGS,EXPORT=range(4)
 
 def rows(*items,spacing=8,margins=(0,0,0,0),vertical=False):
     box=(QVBoxLayout if vertical else QHBoxLayout)();box.setContentsMargins(*margins);box.setSpacing(spacing)
@@ -57,21 +57,22 @@ class MarkIcon(QDialog):
         try:game_profiles.save_pattern(self.game,self.image,(r.x()/w,r.y()/h,r.width()/w,r.height()/h));self.accept()
         except ValueError as error:self.parent().note.say(str(error))
 
+def many(n,word='clip'):return f'{n} {word}'+('' if n==1 else 's')
+
 class Window(QMainWindow):
     frame_ready=pyqtSignal(object,str)
     def __init__(self,core=None):
-        super().__init__();self.core=core or Core();self.pictures=Pictures();self.chain=False;self.free=None;self.setWindowTitle('FPS Clipper Studio');self.setMinimumSize(980,620);self.setStyleSheet(SHEET)
+        super().__init__();self.core=core or Core();self.pictures=Pictures();self.free=None;self.current=None;self.result=None;self.setWindowTitle('FPS Clipper Studio');self.setMinimumSize(980,700);self.setStyleSheet(SHEET)
         icon_file=Path(getattr(sys,'_MEIPASS',Path(__file__).parent))/'studio.ico'
         if icon_file.exists():self.setWindowIcon(QIcon(str(icon_file)))
         root=QWidget();root.setObjectName('root');self.setCentralWidget(root);self.pages=QStackedWidget();self.tabs=QButtonGroup(self);head=rows(spacing=10,margins=(28,12,28,0));head.addWidget(Wordmark());head.addSpacing(26)
-        for n,name in enumerate(['Clips','My style','Finished edits','Settings']):
+        for n,name in enumerate(['Pick clips','My exports','Settings']):
             b=button(name);b.setProperty('tab',True);b.setCheckable(True);self.tabs.addButton(b,n);head.addWidget(b)
         head.addStretch(1);self.tabs.button(0).setChecked(True);self.tabs.idClicked.connect(self.go)
-        self.pages.addWidget(self.clips_page());self.pages.addWidget(self.style_page());self.pages.addWidget(self.edits_page());self.pages.addWidget(self.settings_page())
-        root.setLayout(rows(head,self.pages,self.bottom(),vertical=True,spacing=0));self.note=Note(root);self.frame_ready.connect(self.mark_frame)
-        c=self.core;c.clips_changed.connect(self.show_clips);c.status_changed.connect(self.show_status);c.message.connect(self.note.say);c.edit_finished.connect(self.edit_done)
-        for key,action in [('Ctrl+Z',self.undo),('Ctrl+F',self.search.setFocus),('F5',self.scan)]:QShortcut(QKeySequence(key),self,activated=action)
-        self.place();self.show_clips();self.show_status(c.last or c.describe(False));QTimer.singleShot(200,self.dark_title)
+        for page in (self.pick_page(),self.exports_page(),self.settings_page(),self.export_page()):self.pages.addWidget(page)
+        root.setLayout(rows(head,self.pages,vertical=True,spacing=0));self.note=Note(root);self.frame_ready.connect(self.mark_frame)
+        c=self.core;c.clips_changed.connect(self.show_clips);c.status_changed.connect(self.show_status);c.message.connect(self.note.say);c.exported.connect(self.export_done);c.failed.connect(self.export_failed);QShortcut(QKeySequence('F5'),self,activated=self.find_kills)
+        self.place();self.show_clips();self.show_status(c.last or c.describe());QTimer.singleShot(200,self.dark_title)
 
     # ----- window -----
     def place(self):
@@ -84,88 +85,82 @@ class Window(QMainWindow):
         except (AttributeError,OSError):pass
     def resizeEvent(self,event):
         super().resizeEvent(event);self.note.leave();tall=self.width()<1080 or self.height()>self.width()*1.05
-        if tall!=getattr(self,'tall',None):
-            self.tall=tall;self.split.setDirection(QBoxLayout.Direction.TopToBottom if tall else QBoxLayout.Direction.LeftToRight);self.split.setStretch(0,5 if tall else 6);self.split.setStretch(1,4 if tall else 5);self.columns.setDirection(self.split.direction());self.columns.setSpacing(18 if tall else 56)
+        if tall!=getattr(self,'tall',None):self.tall=tall;self.split.setDirection(QBoxLayout.Direction.TopToBottom if tall else QBoxLayout.Direction.LeftToRight);self.split.setStretch(0,5 if tall else 6);self.split.setStretch(1,4 if tall else 5)
     def go(self,page):
-        self.note.leave();self.pages.setCurrentIndex(page);self.tabs.button(page).setChecked(True)
-        if page!=0 and self.player.playing():self.player.toggle()
-        if page==2:self.fill_edits()
-        if page==3:self.show_capcut()
-    def closeEvent(self,event):
-        self.player.stop();self.pictures.forget_queue();self.core.save_prefs(window=base64.b64encode(bytes(self.saveGeometry())).decode());super().closeEvent(event)
+        self.note.leave()
+        if page==PICK and self.core.exporting():page=EXPORT
+        self.pages.setCurrentIndex(page);self.tabs.button(PICK if page==EXPORT else page).setChecked(True)
+        if page!=PICK and self.player.playing():self.player.toggle();self.play_look()
+        if page==EXPORTS:self.fill_exports()
+        if page==SETTINGS:self.show_capcut()
+    def closeEvent(self,event):self.player.stop();self.pictures.forget_queue();self.core.save_prefs(window=base64.b64encode(bytes(self.saveGeometry())).decode());super().closeEvent(event)
 
-    # ----- clips -----
-    def clips_page(self):
-        page=QWidget();self.folder_button=button('',self.choose_folder,tip='Choose your recordings folder');self.search=QLineEdit();self.search.setPlaceholderText('Search by date');self.search.setClearButtonEnabled(True);self.search.setMaximumWidth(210);self.search.textChanged.connect(lambda *_:self.show_clips());self.filter=QButtonGroup(self);picks=rows(spacing=2)
-        for n,name in enumerate(['All','Kept','Removed']):b=button(name);b.setProperty('pick',True);b.setCheckable(True);self.filter.addButton(b,n);picks.addWidget(b)
-        self.filter.button(0).setChecked(True);self.filter.idClicked.connect(lambda *_:self.show_clips());self.wall=Wall(self.pictures);self.wall.selectionModel().currentChanged.connect(self.selected);self.wall.doubleClicked.connect(lambda *_:self.player.toggle());self.wall.remove.connect(self.remove);self.wall.play.connect(self.play)
-        left=QWidget();left.setLayout(rows(rows(self.folder_button,None,picks,self.search),self.wall,vertical=True,spacing=12));self.player=Player(self.core.prefs.get('muted',True));self.player.trimmed.connect(self.trimmed);self.player.ended.connect(self.next_clip);self.player.position.connect(lambda t:self.strip.mark(self.current,t));self.current=None
-        self.title=label('',18,True,head=True);self.facts=label('',13,soft=True);self.play_button=icon('play',self.play,'Play or pause (Space)');self.sound=icon('mute' if self.player.audio.isMuted() else 'sound',self.mute,'Sound on or off');self.remove_button=button('Remove',self.remove,tip='Leave this clip out of your edits (Delete)');self.untrim=button('Reset trim',lambda:self.core.untrim(self.current),flat=True)
-        self.all_button=button('Play all',self.play_all,flat=True,tip='Play every kept clip in order');self.back=icon('left',lambda:self.core.move(self.current,-1),'Move earlier');self.forward=icon('right',lambda:self.core.move(self.current,1),'Move later');self.use_moment=button('Use this moment',self.use,tip='Make a clip around the current position');self.mark=button('Mark kill icon',self.grab_frame,tip='Teach the scanner your kill icon in this game')
-        side=QWidget();side.setLayout(rows(self.player,rows(self.play_button,self.sound,self.all_button,None,self.use_moment,self.mark,self.untrim,self.back,self.forward,self.remove_button,spacing=4),rows(self.title,self.facts,None,button('Open a recording',self.open_recording,flat=True)),vertical=True,spacing=8));side.setMinimumHeight(330)
-        self.split=QBoxLayout(QBoxLayout.Direction.LeftToRight);self.split.setSpacing(20);self.split.addWidget(left,6);self.split.addWidget(side,5);self.strip=Strip();self.strip.pick.connect(self.pick);page.setLayout(rows(self.split,self.strip,vertical=True,spacing=10,margins=(28,16,28,6)));self.update_actions();return page
+    # ----- pick clips -----
+    def pick_page(self):
+        page=QWidget();self.sort=QButtonGroup(self);sorts=rows(spacing=2)
+        for n,name in enumerate(['Best first','Newest first','Picked']):b=button(name);b.setProperty('pick',True);b.setCheckable(True);self.sort.addButton(b,n);sorts.addWidget(b)
+        self.sort.button(0).setChecked(True);self.sort.idClicked.connect(lambda *_:(self.show_clips(),self.wall.verticalScrollBar().setValue(0)))
+        self.best_button=button('Pick the best for me',self.pick_best);self.clear_button=button('Unpick all',self.core.clear,flat=True);self.find_button=button('Find new kills',self.find_kills)
+        self.wall=Wall(self.pictures);self.wall.pick.connect(self.toggle);self.wall.watch.connect(self.watch);self.wall.play.connect(self.play);left=QWidget();left.setLayout(rows(rows(sorts,None,self.clear_button,self.best_button),self.wall,vertical=True,spacing=8))
+        self.player=Player(self.core.prefs.get('muted',False));self.player.trimmed.connect(lambda a,b:self.current and self.core.trim(self.current,a,b));self.player.ended.connect(self.play_look);self.title=label('',18,True,head=True);self.facts=label('',14,soft=True)
+        self.play_button=button('Play',self.play);self.play_button.setMinimumWidth(84);self.sound=button('',self.mute);self.untrim=button('Undo length change',lambda:self.core.untrim(self.current),flat=True);self.add_button=button('Add to video',lambda:self.toggle(self.current));self.add_button.setProperty('add',True);self.add_button.setMinimumWidth(170);self.use_moment=button('Make a clip here',self.use);self.use_moment.setProperty('add',True);self.mark=button('Mark kill icon',self.grab_frame)
+        self.hint=label('Drag the white ends to make this clip longer or shorter.',13,soft=True);side=QWidget();side.setLayout(rows(rows(self.title,self.facts,None,spacing=10),self.player,self.hint,rows(self.play_button,self.sound,self.untrim,None,self.mark,self.use_moment,self.add_button,spacing=8),vertical=True,spacing=8));side.setMinimumHeight(360);self.sound_look()
+        self.split=QBoxLayout(QBoxLayout.Direction.LeftToRight);self.split.setSpacing(20);self.split.addWidget(left,6);self.split.addWidget(side,5)
+        top=rows(rows(label('Tick the clips you want in your video',22,True,head=True),label('Click a clip to watch it. Click its box to add it.',14,soft=True),vertical=True,spacing=2),None,self.find_button)
+        bar=QWidget();bar.setObjectName('bottom');bar.setStyleSheet(f'QWidget#bottom{{background:{PANEL};}}');self.progress=Bar();self.state=label('',17,True,head=True);self.detail=label('',13,soft=True);self.stop_button=button('Stop',self.core.stop);self.export_button=button('Export',lambda:self.open_export(),main=True);self.export_button.setMinimumWidth(210)
+        bar.setLayout(rows(self.progress,rows(rows(self.state,self.detail,vertical=True,spacing=1),None,self.stop_button,self.export_button,spacing=12,margins=(28,14,28,16)),vertical=True,spacing=0));inner=QWidget();inner.setLayout(rows(top,self.split,vertical=True,spacing=14,margins=(28,18,28,12)));page.setLayout(rows(inner,bar,vertical=True,spacing=0));page.layout().setStretch(0,1);self.look_at_clip();return page
     def visible(self):
-        text=self.search.text().strip().lower();which=self.filter.checkedId();return [c for c in self.core.clips if (which==0 or c['kept']==(which==1)) and (not text or text in (c['when']+' '+Path(c['file']).stem).lower())]
+        items=self.core.clips;which=self.sort.checkedId()
+        if which==2:items=[c for c in items if c['picked']]
+        return sorted(items,key=lambda c:(-bool(c.get('best')),-c.get('score',0))) if which==0 else sorted(items,key=lambda c:-c.get('clock',0))
     def show_clips(self):
-        items=self.visible();self.wall.empty='No clips match.' if self.core.clips else Wall.empty;keep=self.current;self.wall.model().show(items);kept=self.core.kept();self.strip.show_clips(kept);folder=self.core.folder;self.folder_button.setText(folder.name or str(folder));self.folder_button.setToolTip(str(folder));removed=len(self.core.clips)-len(kept)
-        for n,(name,count) in enumerate([('All',len(self.core.clips)),('Kept',len(kept)),('Removed',removed)]):self.filter.button(n).setText(f'{name} {count}' if self.core.clips else name)
-        clip=self.core.find(keep) if keep else None
-        if clip:
-            row=self.wall.model().row(keep)
-            if row>=0 and self.wall.currentIndex().row()!=row:self.wall.selectionModel().blockSignals(True);self.wall.setCurrentIndex(self.wall.model().index(row));self.wall.selectionModel().blockSignals(False)
-            self.player.refresh(clip);self.strip.mark(keep)
-        elif items and not self.free and self.isVisible():self.wall.setCurrentIndex(self.wall.model().index(0));self.open_clip(items[0],False)
-        self.update_actions()
-    def selected(self,index,_=None):
-        clip=index.data(Clips.ROLE) if index.isValid() else None
-        if clip and clip['id']!=self.current:self.open_clip(clip)
-    def open_clip(self,clip,play=True):self.free=None;self.current=clip['id'];self.player.show_clip(clip,play);self.strip.mark(clip['id']);self.update_actions()
-    def pick(self,key,moment):
-        clip=self.core.find(key);row=self.wall.model().row(key);self.chain=False
-        if key!=self.current:self.open_clip(clip,False)
-        if row>=0:self.wall.setCurrentIndex(self.wall.model().index(row));self.wall.scrollTo(self.wall.model().index(row))
-        self.player.jump(moment) if self.player.waiting is None else setattr(self.player,'waiting',moment)
-    def update_actions(self):
-        clip=self.core.find(self.current) if self.current else None;has=bool(clip or self.free);self.play_button.setEnabled(has);self.all_button.setEnabled(bool(self.core.kept()))
-        for w in (self.remove_button,self.back,self.forward):w.setVisible(not self.free);w.setEnabled(bool(clip))
-        self.use_moment.setVisible(bool(self.free));self.mark.setVisible(self.core.game!='apex' and has);self.untrim.setVisible(bool(clip and clip['trimmed']))
-        if clip:self.remove_button.setText('Remove' if clip['kept'] else 'Put back');self.title.setText(clip['when']);self.facts.setText(f'{clip["damage"] or "Unknown"} damage  ·  {clip["length"]:.1f}s')
-        elif self.free:self.title.setText(Path(self.free['file']).stem);self.facts.setText('Find your moment, then use it as a clip')
-        else:self.title.setText('Pick a clip to watch it' if self.core.clips else '');self.facts.setText('')
-    def play(self):self.chain=False;self.player.toggle();QTimer.singleShot(60,self.play_look)
-    def play_look(self):self.play_button.setText(ICON['pause' if self.player.playing() else 'play'])
-    def play_all(self):
-        kept=self.core.kept();start=next((c for c in kept if c['id']==self.current),kept[0]);self.chain=True;self.current=None;self.open_clip(start);self.play_look()
-    def next_clip(self):
-        self.play_look()
-        if not self.chain:return
-        kept=self.core.kept();at=next((n for n,c in enumerate(kept) if c['id']==self.current),-1)
-        if 0<=at<len(kept)-1:self.open_clip(kept[at+1])
-        else:self.chain=False
-    def mute(self):
-        now=not self.player.audio.isMuted();self.player.audio.setMuted(now);self.sound.setText(ICON['mute' if now else 'sound']);self.core.save_prefs(muted=now)
-    def remove(self):
-        keys=self.wall.chosen() or ([self.current] if self.current else []);keys=[k for k in keys if self.core.find(k)]
-        if not keys:return
-        kept=self.core.find(keys[0])['kept'];self.core.toggle(keys);self.note.say(('Removed' if kept else 'Put back')+(f' {len(keys)} clips' if len(keys)>1 else ' 1 clip')+'. Ctrl+Z to undo.')
-    def undo(self):
-        self.note.say('Undone.' if self.core.undo() else 'Nothing to undo.')
-    def trimmed(self,start,end):
-        if self.current:self.core.trim(self.current,start,end)
-    def choose_folder(self):
-        path=QFileDialog.getExistingDirectory(self,'Choose your recordings folder',str(self.core.folder))
-        if path:self.player.stop();self.current=None;self.core.set_folder(path);self.scan() if not self.core.clips else None
+        items=self.visible();picked=self.core.picked();self.wall.model().show(items);self.sort.button(2).setText(f'Picked ({len(picked)})');self.clear_button.setVisible(bool(picked));self.best_button.setEnabled(bool(self.core.clips));clip=self.core.find(self.current) if self.current else None
+        self.wall.empty=('Nothing picked yet. Tick a clip to add it.' if self.core.clips else 'Looking through your recordings. Your kills will show up here.' if self.core.doing else 'Press "Find new kills" to look through your recordings.\n\nYou can change the folder in Settings.')
+        if not items:self.wall.viewport().update()
+        if clip:self.player.refresh(clip)
+        elif items and not self.free and self.isVisible():self.watch(items[0]['id'],False)
+        self.look_at_clip();self.look_at_picks()
+    def look_at_picks(self):
+        picked=self.core.picked();n=len(picked);busy=self.core.doing is not None
+        if not busy and not self.core.trouble:self.state.setText(f'{many(n)} picked' if n else 'No clips picked yet');self.detail.setText(f'About {clock(sum(c["length"] for c in picked))} of kills' if n else 'Tick some clips, or press "Pick the best for me".')
+        self.export_button.setText(f'Export {many(n)}' if n else 'Export');self.export_button.setEnabled(bool(n) and not busy)
+    def watch(self,key,play=True):
+        clip=self.core.find(key)
+        if not clip:return
+        self.free=None;self.current=key;self.wall.show_watching(key);self.player.show_clip(clip,play);self.look_at_clip();QTimer.singleShot(60,self.play_look)
+    def toggle(self,key):
+        if key:self.core.toggle(key)
+    def look_at_clip(self):
+        clip=self.core.find(self.current) if self.current else None;has=bool(clip or self.free)
+        for w in (self.play_button,self.sound):w.setEnabled(has)
+        self.add_button.setVisible(not self.free);self.add_button.setEnabled(bool(clip));self.use_moment.setVisible(bool(self.free));self.mark.setVisible(bool(self.free) and self.core.game!='apex');self.untrim.setVisible(bool(clip and clip['trimmed']));self.hint.setVisible(bool(clip));on=bool(clip and clip['picked'])
+        if self.add_button.property('in')!=on or not self.add_button.text():self.add_button.setProperty('in',on);self.add_button.style().unpolish(self.add_button);self.add_button.style().polish(self.add_button)
+        self.add_button.setText('Take out of video' if on else 'Add to video')
+        if clip:self.title.setText(f'{clip["damage"]} damage' if clip['damage'] else 'Clip');self.facts.setText(f'{clip["when"]}, {clip["length"]:.1f} seconds')
+        elif self.free:self.title.setText('Find your moment');self.facts.setText('Click the bar to move through the recording, then press Make a clip here.')
+        else:self.title.setText('');self.facts.setText('')
+    def play(self):self.player.toggle();QTimer.singleShot(60,self.play_look)
+    def play_look(self):self.play_button.setText('Pause' if self.player.playing() else 'Play')
+    def mute(self):now=not self.player.audio.isMuted();self.player.audio.setMuted(now);self.core.save_prefs(muted=now);self.sound_look()
+    def sound_look(self):self.sound.setText('Sound: off' if self.player.audio.isMuted() else 'Sound: on')
+    def pick_best(self):n=self.core.pick_best();self.note.say(f'Picked your {many(n,"best kill")}. Untick any you don\'t want.')
+    def find_kills(self):self.core.find_kills()
+    def show_status(self,s):
+        find=s['kind']=='find';self.progress.set(s['part'] if find else None);self.stop_button.setVisible(find);self.find_button.setEnabled(not s['busy'])
+        if find or s['kind']=='error':self.state.setText(s['title']);self.detail.setText(s['detail'])
+        if s['kind']=='export':self.work_bar.set(s['part']);self.work_part.setText(f'{int(s["part"]*100)}%');self.work_text.setText(s['detail'])
+        self.look_at_picks()
+        if not self.core.clips:self.show_clips()
     def open_recording(self):
         path,_=QFileDialog.getOpenFileName(self,'Open a recording',str(self.core.folder),'Videos (*.mp4 *.mkv *.mov *.webm);;All files (*.*)')
         if not path:return
         import media
         try:length=media.probe(path)['duration']
         except Exception:self.note.say('That file could not be opened as a video.');return
-        self.current=None;self.wall.clearSelection();self.free={'file':path,'in':0,'out':length,'source_duration':length,'events':[],'id':'free'};self.player.show_clip(self.free,False);self.update_actions()
-    def use(self):
-        key=self.core.add_manual(self.free['file'],self.player.media.position()/1000,self.free['source_duration']);self.free=None;self.open_clip(self.core.find(key));self.note.say('Clip added. Drag the ends of the bar to trim it.')
+        self.current=None;self.wall.show_watching(None);self.free={'file':path,'in':0,'out':length,'source_duration':length,'events':[],'id':'free'};self.go(PICK);self.player.show_clip(self.free,False);self.look_at_clip()
+    def use(self):key=self.core.add_manual(self.free['file'],self.player.media.position()/1000,self.free['source_duration']);self.free=None;self.watch(key,False);self.note.say('Clip added to your video. Drag the white ends to change its length.')
     def grab_frame(self):
-        clip=self.free or self.core.find(self.current);at=self.player.media.position()/1000
+        clip=self.free;at=self.player.media.position()/1000
         def work():
             import media
             try:self.frame_ready.emit(media.frame(clip['file'],at,1280),'')
@@ -173,115 +168,124 @@ class Window(QMainWindow):
         threading.Thread(target=work,daemon=True).start()
     def mark_frame(self,image,error):
         if image is None:self.note.say('That frame could not be read. Move a little and try again.');return
-        if MarkIcon(self,image,self.core.game).exec():self.note.say('Saved. Scan again and check the matches.')
-        self.update_actions()
+        if MarkIcon(self,image,self.core.game).exec():self.note.say('Saved. Now press Find new kills.')
 
-    # ----- bottom bar -----
-    def bottom(self):
-        bar=QWidget();bar.setObjectName('bottom');bar.setStyleSheet(f'QWidget#bottom{{background:{PANEL};}}');self.progress=Bar();self.state=label('',15,True);self.detail=label('',13,soft=True);self.stop_button=button('Stop',self.core.stop);self.scan_button=button('Scan',self.scan,tip='Look for new knocks (F5)');self.export_button=button('Export timeline',lambda:self.core.launch('export'),tip='Save these clips as a new timeline for Resolve and CapCut');self.make=button('Make my edit',self.make_edit,main=True,tip='Scan anything new, then build the finished video in your style');self.see=button('Open edit',self.open_edit);self.see.hide()
-        words=rows(self.state,self.detail,vertical=True,spacing=1);bar.setLayout(rows(self.progress,rows(words,None,self.see,self.stop_button,self.export_button,self.scan_button,self.make,spacing=8,margins=(28,14,28,16)),vertical=True,spacing=0));return bar
-    def show_status(self,s):
-        self.state.setText(s['title']);self.state.setStyleSheet(f'font-size:15px;font-weight:600;color:{KNOCK if s["kind"]=="error" else TEXT};');self.detail.setText(s['detail']);self.progress.set(s['part'] if s['busy'] else None);busy=s['busy'];self.stop_button.setVisible(busy)
-        for w in (self.scan_button,self.export_button,self.make):w.setEnabled(not busy)
-        self.export_button.setEnabled(not busy and bool(self.core.kept()));self.see.setVisible(s['kind']=='done');self.folder_button.setEnabled(not busy);self.scan_button.setText('Resume scan' if self.core.scan_state.get('stage')=='stopped' else 'Scan')
-        if busy:self.make.setText('Making…' if s['kind']=='edit' else 'Make my edit')
-        else:self.make.setText('Make my edit')
-    def scan(self):self.core.launch('scan')
-    def make_edit(self):
-        if not self.core.make_edit() and self.core.game=='apex' and not any(Path(x).is_file() for x in style_config.load_style()['songs'] if x):self.go(1)
-    def edit_done(self,result):self.finished=result;self.note.say(f'Done. {result["clips"]} clips, {clock(result["seconds"])} long.');self.fill_edits()
-    def open_edit(self):self.go(2)
-
-    # ----- my style -----
-    def style_page(self):
-        self.style=style_config.load_style();s=self.style;box=rows(vertical=True,spacing=4);left=box;self.saver=QTimer(self,singleShot=True,interval=350);self.saver.timeout.connect(self.save_style);self.picture=Timing();self.picture.set(s['before_first_bullet'],s['after_knock']);self.song=label('',17,True,head=True);self.song.setWordWrap(True);box.addWidget(label('Every kill is cut like this',22,True,head=True));box.addWidget(self.picture);self.controls={}
-        def slider(key,title,low,high,step,unit,digits,help=''):
-            w=SliderRow(title,low,high,step,s[key],unit,digits,help);self.controls[key]=w;w.changed.connect(lambda *_:self.style_moved());return w
-        grid=QGridLayout();grid.setHorizontalSpacing(36);grid.setVerticalSpacing(2)
-        for n,w in enumerate([slider('before_first_bullet','Before your first bullet',.05,.5,.05,'s',2),slider('after_knock','After the knock',.1,1,.05,'s',2),slider('minimum_damage','Lowest damage',0,300,5,'',0),slider('max_kill_seconds','Slowest kill',1,8,.25,'s',2)]):grid.addWidget(w,n//2,n%2)
-        box.addLayout(grid);box.addSpacing(18)
-        logo_grid=QGridLayout();logo_grid.setHorizontalSpacing(36)
-        for n,w in enumerate([slider('logo_after_clips','Clips before the logo',0,10,1,'',0),slider('tiktok_seconds','TikTok length',15,180,1,'s',0),slider('gun_volume_db','Gun sound',-20,20,1,' dB',0)]):logo_grid.addWidget(w,n//2,n%2)
-        box.addLayout(logo_grid);box.addStretch(1);box=rows(vertical=True,spacing=4);box.addWidget(label('Song',22,True,head=True));line=rows(self.song,button('Choose song',self.choose_song));line.setStretch(0,1);box.addLayout(line);box.addWidget(label('Kills land on the beat and your logo ends on the drop. Pick more than one song for a longer edit.',13,soft=True,wrap=True));self.show_song();box.addSpacing(18);box.addWidget(label('Look',22,True,head=True))
-        for key,title in [('blur_names','Blur your name and the kill feed'),('color_look','Titan colours'),('make_tiktok','Also make a vertical TikTok'),('fit_to_song','Leave out the weakest clips so it fits the song'),('end_logo','Show the logo again at the end')]:
-            c=QCheckBox(title);c.setChecked(bool(s[key]));c.toggled.connect(lambda *_:self.style_moved());self.controls[key]=c;box.addWidget(c)
-        self.logo_name=label('',13,soft=True);box.addSpacing(10);box.addLayout(rows(button('Change logo',self.choose_logo),button('Use my two_derr logo',self.reset_logo,flat=True),self.logo_name,None));self.show_logo();box.addStretch(1);self.columns=QBoxLayout(QBoxLayout.Direction.LeftToRight);self.columns.setSpacing(56);self.columns.addLayout(left,3);self.columns.addLayout(box,2);return scrolling(self.columns,1240)
-    def style_moved(self):self.picture.set(self.controls['before_first_bullet'].value(),self.controls['after_knock'].value());self.saver.start()
-    def save_style(self):
-        for key,w in self.controls.items():self.style[key]=w.isChecked() if isinstance(w,QCheckBox) else int(w.value()) if key in ('minimum_damage','logo_after_clips','tiktok_seconds','gun_volume_db') else w.value()
-        atomic_json(style_config.SETTINGS,self.style)
-    def show_song(self):names=[Path(x).stem for x in self.style['songs'] if x];self.song.setText('  then  '.join(names) if names else 'No song yet')
-    def show_logo(self):self.logo_name.setText(Path(self.style['logo']).name if self.style['logo'] else '')
+    # ----- export -----
+    def export_page(self):
+        c=self.core;self.export_title=label('',26,True,head=True);want=c.prefs.get('outputs',['video','tiktok']);self.choices={}
+        grid=QGridLayout();grid.setSpacing(12)
+        for n,(key,title,detail) in enumerate([('video','YouTube video','Widescreen, 1440p, ready to upload'),('tiktok','TikTok video','Vertical, ready to upload'),('capcut','CapCut project','Open it in CapCut and keep editing'),('resolve','DaVinci Resolve timeline','Open it in Resolve and keep editing')]):
+            w=Choice(title,detail,key in want);w.toggled.connect(self.look_at_export);self.choices[key]=w;grid.addWidget(w,n//2,n%2)
+        self.song=label('',17,True,head=True);self.song.setWordWrap(True);self.no_song=button('No music',self.remove_song,flat=True);song=rows(self.song,self.no_song,button('Change song',self.choose_song));song.setStretch(0,1);self.logo_on=QCheckBox('Put my logo in the video');self.logo_on.setChecked(c.prefs.get('logo_on',True));self.logo_on.toggled.connect(lambda v:c.save_prefs(logo_on=v));self.start=button('Export',self.start_export,main=True);self.start.setMinimumWidth(240);self.problem=label('',14,wrap=True);self.problem.setStyleSheet(f'font-size:14px;color:{KNOCK};')
+        options=rows(self.export_title,label('What do you want?',18,True,head=True),grid,label('Song',18,True,head=True),song,self.logo_on,self.problem,rows(button('Back to clips',lambda:self.go(PICK)),None,self.start),vertical=True,spacing=14);options.insertSpacing(1,10);options.insertSpacing(4,14);options.insertSpacing(9,12);options.addStretch(1)
+        self.work_part=label('0%',64,True,head=True);self.work_text=label('',15,soft=True);self.work_bar=Bar();self.work_bar.setFixedHeight(8);work=rows(label('Making your video',26,True,head=True),self.work_part,self.work_bar,self.work_text,rows(button('Stop',c.stop),None),vertical=True,spacing=16);work.addStretch(1)
+        self.done_title=label('Your video is ready',26,True,head=True);self.done_facts=label('',15,soft=True,wrap=True);self.cover=QLabel();self.done_buttons=QVBoxLayout();self.done_buttons.setSpacing(10);done=rows(self.done_title,self.done_facts,self.cover,self.done_buttons,rows(button('Back to clips',lambda:self.finish(PICK)),None),vertical=True,spacing=16);done.addStretch(1)
+        self.steps=QStackedWidget()
+        for box in (options,work,done):self.steps.addWidget(scrolling(box,860))
+        self.show_song();return self.steps
+    def open_export(self,problem=''):
+        n=len(self.core.picked());self.export_title.setText(f'Export {many(n)}');longest=self.core.style['tiktok_seconds'];total=sum(c['length'] for c in self.core.picked());self.choices['tiktok'].tell('Vertical, ready to upload' if total+5<longest else f'Vertical, your best {longest:.0f} seconds');self.problem.setText(problem);self.problem.setVisible(bool(problem));self.look_at_export();self.steps.setCurrentIndex(0);self.go(EXPORT)
+    def look_at_export(self,*_):self.start.setEnabled(any(w.isChecked() for w in self.choices.values()))
+    def start_export(self):
+        wanted=[k for k,w in self.choices.items() if w.isChecked()];self.core.save_prefs(outputs=wanted);style={} if self.logo_on.isChecked() else {'logo_after_clips':0}
+        if self.core.export(wanted,style):self.work_bar.set(0);self.work_part.setText('0%');self.work_text.setText('Starting');self.steps.setCurrentIndex(1)
+        else:self.open_export('Your recordings are still being checked. Try again when that is done.')
+    def export_failed(self,text):self.open_export(text)
+    def export_done(self,result):
+        self.result=result;self.done_facts.setText(f'{many(result["clips"])}, {clock(result["seconds"])} long. Saved in {result["folder"]}')
+        while self.done_buttons.count():old=self.done_buttons.takeAt(0).layout();self.empty(old);old.deleteLater()
+        self.done_buttons.addLayout(rows(*self.actions(result,True),None,spacing=10));shown=QPixmap(str(Path(result['folder'])/'cover.jpg'));self.cover.setVisible(not shown.isNull())
+        if not shown.isNull():ratio=self.devicePixelRatioF();shown=shown.scaledToWidth(round(560*ratio),Qt.TransformationMode.SmoothTransformation);shown.setDevicePixelRatio(ratio);self.cover.setPixmap(shown)
+        self.done_title.setText('Your video is ready' if result.get('video') or result.get('tiktok') else 'Your project is ready');self.steps.setCurrentIndex(2);self.go(EXPORT)
+    @staticmethod
+    def empty(box):
+        while box.count():
+            w=box.takeAt(0).widget()
+            if w:w.hide();w.deleteLater()
+    def finish(self,page):self.steps.setCurrentIndex(0);self.go(page)
+    def actions(self,e,first=False):
+        """The same plain buttons everywhere a finished export is shown."""
+        def there(p):return bool(p) and Path(p).exists()
+        found=[]
+        if there(e.get('video')):found.append(('Watch video',lambda p=e['video']:self.open(p)))
+        if there(e.get('tiktok')):found.append(('Watch TikTok',lambda p=e['tiktok']:self.open(p)))
+        ready=[p for p in e.get('capcut') or [] if Path(p).is_dir()]
+        if ready:found.append(('Open in CapCut',lambda p=ready:self.open_capcut(p)))
+        if there(e.get('timeline')):found.append(('Use in Resolve',lambda p=e['timeline']:self.copy(p)))
+        return [button(t,a,main=first and n==0) for n,(t,a) in enumerate(found)]+[button('Open folder',lambda p=e['folder']:self.open(p),flat=True)]
+    def show_song(self):names=[Path(x).stem for x in self.core.songs()];self.song.setText(', then '.join(names) if names else 'No music');self.no_song.setVisible(bool(names))
+    def remove_song(self):self.core.set_style(songs=[]);self.show_song()
     def choose_song(self):
-        first=next((x for x in self.style['songs'] if x),'');paths,_=QFileDialog.getOpenFileNames(self,'Choose your song',str(Path(first).parent if first else Path.home()/'Music'),'Music (*.mp3 *.wav *.m4a *.flac *.ogg);;All files (*.*)')
-        if paths:self.style['songs']=paths;self.show_song();self.save_style()
-    def choose_logo(self):
-        path,_=QFileDialog.getOpenFileName(self,'Choose a logo video','','Video (*.mov *.mp4 *.webm);;All files (*.*)')
-        if path:self.style['logo']=path;self.show_logo();self.save_style()
-    def reset_logo(self):self.style['logo']='';self.show_logo();self.save_style()
+        first=next(iter(self.core.songs()),'');paths,_=QFileDialog.getOpenFileNames(self,'Choose your song',str(Path(first).parent if first else Path.home()/'Music'),'Music (*.mp3 *.wav *.m4a *.flac *.ogg);;All files (*.*)')
+        if paths:self.core.set_style(songs=paths);self.show_song()
 
-    # ----- finished edits -----
-    def edits_page(self):self.edit_list=rows(vertical=True,spacing=10);return scrolling(self.edit_list,980)
-    def fill_edits(self):
-        while self.edit_list.count():
-            item=self.edit_list.takeAt(0)
-            if item.widget():item.widget().setParent(None);item.widget()
-        found=self.core.finished_edits();self.edit_list.addWidget(label('Finished edits',22,True,head=True))
-        if not found:self.edit_list.addWidget(label('Nothing here yet. Press Make my edit and it will show up here.',14,soft=True,wrap=True))
-        for e in found:
-            extra=[button('TikTok',lambda p=e['tiktok']:self.open(p))] if e.get('tiktok') and Path(e['tiktok']).is_file() else [];self.edit_list.addWidget(self.line(Path(e['video']).stem,f'{datetime.fromtimestamp(e["when"]):%b %d, %I:%M %p}  ·  {e["clips"]} clips  ·  {clock(e["seconds"])}',[button('Watch',lambda p=e['video']:self.open(p)),*extra,*self.capcut_button(e),button('Copy Resolve path',lambda p=e['timeline']:self.copy(p),flat=True),icon('folder',lambda p=e['folder']:self.open(p),'Open folder')],Path(e['folder'])/'cover.jpg'))
-        lines=self.core.timelines()[:30]
-        if lines:self.edit_list.addSpacing(16);self.edit_list.addWidget(label('Exported timelines',22,True,head=True));self.edit_list.addWidget(label('For Resolve, use File, Import, Timeline and paste the copied path. CapCut opens with one click.',13,soft=True))
-        for t in lines:
-            try:when=datetime.fromisoformat(t['created_at']).astimezone().strftime('%b %d, %I:%M %p')
-            except ValueError:when=t['created_at']
-            self.edit_list.addWidget(self.line(f'{t.get("name","Timeline")}  ·  {when}',f'{t["cuts"]} clips  ·  {clock(t["duration"])}',[*self.capcut_button(t),button('Copy Resolve path',lambda p=t['timeline']:self.copy(p),flat=True),icon('folder',lambda p=t['timeline']:self.open(str(Path(p).parent)),'Open folder')]))
-        self.edit_list.addStretch(1)
-    def line(self,title,detail,actions,cover=None):
-        w=QFrame();w.setObjectName('line');w.setStyleSheet(f'QFrame#line{{background:{PANEL};border-radius:10px;}}');name=label(title,15,True);name.setWordWrap(True);words=rows(name,label(detail,13,soft=True,wrap=True),vertical=True,spacing=2);words.insertStretch(0,1);words.addStretch(1);parts=[words,*actions]
-        if cover:
-            shown=QPixmap(str(cover))
-            if not shown.isNull():
-                ratio=self.devicePixelRatioF();shown=shown.scaled(round(208*ratio),round(117*ratio),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation);shown.setDevicePixelRatio(ratio);picture=QLabel();picture.setPixmap(shown);picture.setFixedSize(208,117);parts.insert(0,picture)
-        line=rows(*parts,spacing=6,margins=(12 if len(parts)>len(actions)+1 else 18,12,12,12));line.setStretch(parts.index(words),1)
-        if len(parts)>len(actions)+1:line.insertSpacing(1,10)
-        w.setLayout(line);return w
+    # ----- my exports -----
+    def exports_page(self):self.export_list=rows(vertical=True,spacing=12);return scrolling(self.export_list,980)
+    def fill_exports(self):
+        while self.export_list.count():
+            w=self.export_list.takeAt(0).widget()
+            if w:w.hide();w.deleteLater()
+        found=self.core.finished_edits();self.export_list.addWidget(label('My exports',22,True,head=True))
+        if not found:self.export_list.addWidget(label('Nothing here yet. Pick some clips, press Export, and your videos show up here.',14,soft=True,wrap=True))
+        for e in found:self.export_list.addWidget(self.line(e))
+        self.export_list.addStretch(1)
+    def line(self,e):
+        w=QFrame();w.setObjectName('line');w.setStyleSheet(f'QFrame#line{{background:{PANEL};border-radius:12px;}}');words=rows(label(e.get('name') or Path(e['folder']).name,17,True,head=True),label(f'{datetime.fromtimestamp(e["when"]):%b %d, %I:%M %p}, {many(e["clips"])}, {clock(e["seconds"])} long',13,soft=True),vertical=True,spacing=2);right=rows(words,rows(*self.actions(e),None,spacing=8),vertical=True,spacing=12);right.insertStretch(0,1);right.addStretch(1);line=rows(spacing=18,margins=(12,12,16,12));shown=QPixmap(str(Path(e['folder'])/'cover.jpg'))
+        if not shown.isNull():ratio=self.devicePixelRatioF();shown=shown.scaled(round(224*ratio),round(126*ratio),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation);shown.setDevicePixelRatio(ratio);picture=QLabel();picture.setPixmap(shown);picture.setFixedSize(224,126);line.addWidget(picture)
+        line.addLayout(right,1);w.setLayout(line);return w
     def open(self,path):
         if Path(path).exists():os.startfile(str(path))
         else:self.note.say('That file was moved or deleted.')
-    def copy(self,path):QGuiApplication.clipboard().setText(path);self.note.say('Copied. Paste it into the file box in Resolve.')
-
-    def capcut_button(self,item):
-        ready=[p for p in item.get('capcut',[]) if Path(p).is_dir()];return [button('Open in CapCut',lambda p=ready:self.open_capcut(p),tip='Add this as a CapCut project you can keep editing')] if ready else []
+    def copy(self,path):QGuiApplication.clipboard().setText(str(path));self.note.say('Copied. In Resolve, open File, Import, Timeline, then paste it as the file name.')
     def open_capcut(self,folders):
         try:new=self.core.send_to_capcut(folders)
         except OSError as error:self.note.say(f'CapCut could not get the project: {error.strerror or error}');return
-        if new is None:self.note.say('CapCut was not found on this PC. Install it and open it once, or choose its projects folder under Settings.');return
+        if new is None:self.note.say('CapCut was not found on this PC. Install it and open it once, then press this again.');return
         opened=capcut_draft.launch();self.note.say(('Added to CapCut. ' if new else 'Already in CapCut. ')+('Look for it in your projects.' if opened else 'Open CapCut and look in your projects.')+(' If CapCut was open, close and reopen it.' if new else ''))
+
+    # ----- settings -----
+    def settings_page(self):
+        c=self.core;s=c.style;box=rows(vertical=True,spacing=8);self.saver=QTimer(self,singleShot=True,interval=400);self.changed={};self.saver.timeout.connect(self.save_style)
+        def section(text,space=22):
+            if box.count():box.addSpacing(space)
+            box.addWidget(label(text,22,True,head=True))
+        def field(title,w,help=''):
+            text=rows(label(title,14),*([label(help,13,soft=True,wrap=True)] if help else []),vertical=True,spacing=2);line=rows(text,w,spacing=20,margins=(0,6,0,6));line.setStretch(0,1);box.addLayout(line)
+        def later(**values):self.changed.update(values);self.saver.start()
+        section('Your recordings');self.folder_text=label(str(c.folder),14,soft=True,wrap=True);line=rows(self.folder_text,button('Change folder',self.choose_folder));line.setStretch(0,1);box.addLayout(line);name=QLineEdit(c.name);name.setMinimumWidth(250);name.editingFinished.connect(lambda:c.save_prefs(name=name.text().strip() or 'My Edit'));field('Name for your videos',name)
+        section('How each clip is cut');self.picture=Timing();self.picture.set(s['before_first_bullet'],s['after_knock']);box.addWidget(self.picture);grid=QGridLayout();grid.setHorizontalSpacing(36);self.controls={}
+        for n,(key,title,low,high,step,unit,digits) in enumerate([('before_first_bullet','Before your first bullet',.05,.5,.05,'s',2),('after_knock','After the knock',.1,1,.05,'s',2),('gun_volume_db','Gun sound',-20,20,1,' dB',0),('tiktok_seconds','Longest TikTok',15,180,1,'s',0)]):
+            w=SliderRow(title,low,high,step,s[key],unit,digits);self.controls[key]=w;grid.addWidget(w,n//2,n%2)
+            w.changed.connect(lambda v,key=key,digits=digits:(later(**{key:v if digits else int(v)}),self.picture.set(self.controls['before_first_bullet'].value(),self.controls['after_knock'].value())))
+        box.addLayout(grid);section('What counts as a best kill');box.addWidget(label('Used by "Pick the best for me".',13,soft=True));grid=QGridLayout();grid.setHorizontalSpacing(36)
+        for n,(key,title,low,high,step,unit,digits) in enumerate([('minimum_damage','Lowest damage',0,300,5,'',0),('max_kill_seconds','Slowest kill',1,8,.25,'s',2)]):
+            w=SliderRow(title,low,high,step,s[key],unit,digits);self.controls[key]=w;w.changed.connect(lambda v,key=key,digits=digits:later(**{key:v if digits else int(v)}));grid.addWidget(w,0,n)
+        box.addLayout(grid);section('Look')
+        for key,title in [('blur_names','Blur my name and the kill feed'),('color_look','Titan colours'),('end_logo','Show my logo again at the end')]:w=QCheckBox(title);w.setChecked(bool(s[key]));w.toggled.connect(lambda v,key=key:c.set_style(**{key:v}));box.addWidget(w)
+        after=SliderRow('Clips before my logo',1,10,1,max(1,s['logo_after_clips']),'',0);after.changed.connect(lambda v:later(logo_after_clips=int(v)));after.setMaximumWidth(410);box.addWidget(after);self.logo_name=label('',13,soft=True);box.addLayout(rows(button('Change logo',self.choose_logo),button('Use my two_derr logo',lambda:(c.set_style(logo=''),self.show_logo()),flat=True),self.logo_name,None));self.show_logo()
+        section('More');speed=QComboBox();speed.addItems(SPEEDS);speed.setCurrentText(c.prefs.get('speed','Fast'));speed.currentTextChanged.connect(lambda v:c.save_prefs(speed=v));field('Search speed',speed,'Use Low load if you are playing.');game=QComboBox();game.addItems(list(GAMES.values()));game.setCurrentText(GAMES[c.game]);game.currentTextChanged.connect(self.choose_game);field('Game',game,'For other games you show the app your kill icon once.')
+        for w in (speed,game):w.setMinimumWidth(250);w.wheelEvent=lambda e:e.ignore()
+        for key,title in [('recursive','Also look in folders inside my recordings folder'),('all_files','Look at every video, whatever its name')]:w=QCheckBox(title);w.setChecked(bool(c.config[key]));w.toggled.connect(lambda v,key=key:c.set_config(**{key:v}));box.addWidget(w)
+        cpu=QCheckBox('Search without the graphics card');cpu.setChecked(c.config.get('decoder')=='cpu');cpu.toggled.connect(lambda v:c.set_config(decoder='cpu' if v else 'auto'));box.addWidget(cpu)
+        def place(title,action,text):self_text=label('',13,soft=True,wrap=True);w=button(text,action);words=rows(label(title,14),self_text,vertical=True,spacing=2);line=rows(words,w,spacing=20,margins=(0,6,0,6));line.setStretch(0,1);box.addLayout(line);return self_text
+        self.where=place('Where videos are saved',self.choose_output,'Change');self.where.setText(str(style_config.output_folder(s)));self.capcut_where=place('CapCut projects folder',self.choose_capcut,'Change');self.show_capcut();place('Missed a kill?',self.open_recording,'Add a clip by hand').setText('Open a recording and choose the moment yourself.');place('Something wrong?',lambda:self.open(str(DATA/'edit.log')),'Open log').setText('The log says what the last export did.')
+        box.addSpacing(10);box.addWidget(label(f'FPS Clipper Studio {VERSION}. Everything stays on this PC.',13,soft=True));box.addStretch(1);return scrolling(box,860)
+    def save_style(self):changed,self.changed=self.changed,{};self.core.set_style(**changed)
+    def choose_folder(self):
+        path=QFileDialog.getExistingDirectory(self,'Choose your recordings folder',str(self.core.folder))
+        if path:self.player.stop();self.current=None;self.core.set_folder(path);self.folder_text.setText(str(self.core.folder));self.go(PICK);self.core.find_kills()
+    def choose_game(self,name):self.player.stop();self.current=None;self.core.set_game(next(k for k,v in GAMES.items() if v==name));self.look_at_clip()
+    def show_logo(self):logo=self.core.style['logo'];self.logo_name.setText(Path(logo).name if logo else '')
+    def choose_logo(self):
+        path,_=QFileDialog.getOpenFileName(self,'Choose a logo video','','Video (*.mov *.mp4 *.webm);;All files (*.*)')
+        if path:self.core.set_style(logo=path);self.show_logo()
+    def choose_output(self):
+        path=QFileDialog.getExistingDirectory(self,'Choose where videos are saved',str(Path.home()/'Videos'))
+        if path:self.core.set_style(output=path);self.where.setText(path)
     def show_capcut(self):found=self.core.capcut_folder();self.capcut_where.setText(str(found) if found else 'CapCut was not found on this PC yet.')
     def choose_capcut(self):
         path=QFileDialog.getExistingDirectory(self,'Choose the CapCut projects folder',str(self.core.capcut_folder() or Path.home()))
         if path:self.core.save_prefs(capcut=path);self.show_capcut()
-
-    # ----- settings -----
-    def settings_page(self):
-        c=self.core;box=rows(vertical=True,spacing=6);game=QComboBox();game.addItems(list(GAMES.values()));game.setCurrentText(GAMES[c.game]);game.currentTextChanged.connect(lambda name:(self.player.stop(),setattr(self,'current',None),c.set_game(next(k for k,v in GAMES.items() if v==name)),self.update_actions()));speed=QComboBox();speed.addItems(SPEEDS);speed.setCurrentText(c.prefs.get('speed','Fast'));speed.currentTextChanged.connect(lambda v:c.save_prefs(speed=v));name=QLineEdit(c.name);name.editingFinished.connect(lambda:c.save_prefs(name=name.text().strip() or 'My Edit'))
-        for w in (game,speed):w.wheelEvent=lambda e:e.ignore()
-        def field(title,w,help=''):
-            w.setMinimumWidth(250);text=rows(label(title,14),*([label(help,13,soft=True,wrap=True)] if help else []),vertical=True,spacing=2);line=rows(text,w,spacing=20,margins=(0,6,0,6));line.setStretch(0,1);box.addLayout(line)
-        box.addWidget(label('Scanning',22,True,head=True));field('Game',game,'Other games need you to mark your kill icon once.');field('Scan speed',speed,'Low load is best while you play.');field('Name for edits and timelines',name)
-        def number(key,title,low,high,step=1,digits=0,help=''):
-            w=QDoubleSpinBox();w.setRange(low,high);w.setSingleStep(step);w.setDecimals(digits);w.setValue(float(c.config.get(key,DEFAULTS.get(key,0))));w.setKeyboardTracking(False);w.wheelEvent=lambda e:e.ignore();w.valueChanged.connect(lambda v:c.set_config(**{key:int(v) if not digits else round(v,digits)}));field(title,w,help)
-        def check(key,title):
-            w=QCheckBox(title);w.setChecked(bool(c.config.get(key,DEFAULTS[key])));w.toggled.connect(lambda v:c.set_config(**{key:v}));box.addWidget(w)
-        number('manual_workers','Files scanned at once',0,12,help='0 picks for you.');check('recursive','Look in subfolders');check('all_files','Scan every video, whatever it is called');cpu=QCheckBox('Scan without the graphics card');cpu.setChecked(c.config.get('decoder')=='cpu');cpu.toggled.connect(lambda v:c.set_config(decoder='cpu' if v else 'auto'));box.addWidget(cpu)
-        box.addSpacing(18);box.addWidget(label('Clips and exported timelines',22,True,head=True));box.addWidget(label('For Export timeline. Make my edit uses My style instead.',13,soft=True,wrap=True));number('before','Seconds before a knock',0,30,.25,2);number('after','Seconds after a knock',0,10,.25,2);number('minimum_damage','Lowest damage',0,1000,5);number('merge_gap','Join knocks this many seconds apart',0,60,.5,1);number('min_clip_length','Shortest clip',0,30,.25,2)
-        for key,title in [('include_knocks','Knocks'),('include_kills','Eliminations'),('multi_exception','Keep fights with two or more enemies at any damage'),('allow_unknown','Keep kills with unreadable damage'),('merge_events','Join knocks that are close together')]:check(key,title)
-        size=QComboBox();sizes={'1080p':(1920,1080),'1440p':(2560,1440),'4K':(3840,2160),'720p':(1280,720)};size.addItems(list(sizes));size.setCurrentText(next((k for k,v in sizes.items() if v==(c.config['width'],c.config['height'])),'1080p'));size.wheelEvent=lambda e:e.ignore();size.currentTextChanged.connect(lambda v:c.set_config(width=sizes[v][0],height=sizes[v][1]));field('Timeline size',size);rate=QComboBox();rate.addItems(['60','30']);rate.setCurrentText(str(c.config['fps']));rate.wheelEvent=lambda e:e.ignore();rate.currentTextChanged.connect(lambda v:c.set_config(fps=int(v)));field('Timeline frame rate',rate)
-        box.addSpacing(18);self.where=label('',13,soft=True,wrap=True);self.where.setText(str(style_config.output_folder(style_config.load_style())));box.addWidget(label('Files',22,True,head=True));box.addWidget(self.where);box.addLayout(rows(button('Change where edits are saved',self.choose_output),button('Open log',lambda:self.open(str(DATA/'edit.log'))),None));self.capcut_where=label('',13,soft=True,wrap=True);self.show_capcut();box.addSpacing(18);box.addWidget(label('CapCut',22,True,head=True));box.addWidget(self.capcut_where);box.addLayout(rows(button('Choose CapCut projects folder',self.choose_capcut),None));box.addSpacing(10);box.addWidget(label(f'FPS Clipper Studio {VERSION}. Everything stays on this PC.',13,soft=True));box.addStretch(1);return scrolling(box)
-    def choose_output(self):
-        path=QFileDialog.getExistingDirectory(self,'Choose where edits are saved',str(Path.home()/'Videos'))
-        if path:self.style['output']=path;self.save_style();self.where.setText(path)
 
 def main():
     try:ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('FPSClipper.Studio')

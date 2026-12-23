@@ -1,34 +1,33 @@
 # FPS Clipper Studio
 
-![The My style page](docs/my-style.png)
+Finds your knocks in Apex Legends recordings and turns the ones you pick into a finished video. Windows only.
 
-Finds your knocks in Apex Legends recordings and turns them into a finished montage. Windows only.
+![The export page](docs/export.png)
 
-Press **Make my edit** and you get:
+## How to use it
 
-- the full video, 1440p at 60 fps
-- a vertical version for TikTok
-- a timeline for DaVinci Resolve
-- a widescreen and a vertical CapCut project
+1. **Pick clips.** Click a clip to watch it, and click its box to put it in your video. **Pick the best for me** does it for you.
+2. **Export.** Choose any of: YouTube video, TikTok video, CapCut project, DaVinci Resolve timeline. Change the song if you want.
+3. **Done.** Watch it, or open it in CapCut or Resolve. Everything you made is under **My exports**.
+
+Every clip you tick is used. Only the TikTok is shortened, to the best ones, if you picked more than fit.
 
 ## How it cuts
 
-- Starts 0.25s or less before the first bullet, and holds about half a second after the knock.
-- Uses kills with 120+ damage that took under 3 seconds and one magazine. Repeats and assists are skipped.
-- Shows the logo after 3 clips, ending on the drop. Knocks land on the beat.
+- Starts 0.25s before the first bullet and holds about half a second after the knock. What you see in the preview is what gets exported.
+- Shows the logo after 3 clips, ending on the drop when the song allows it. Knocks land on the beat.
 - Blurs your name and the kill feed, and adds the colour look.
+- **Pick the best for me** takes kills with 120+ damage, under 3 seconds, from one magazine.
 
-You can change the timing, damage, song, logo and look under **My style**.
+You can change all of this in **Settings**.
 
-## CapCut
+## CapCut and Resolve
 
-Open **Finished edits** and press **Open in CapCut**. The project is added next to your other CapCut projects, and none of them are changed. Every clip, the logo and the song stay separate, so you can keep editing.
+**Open in CapCut** adds the project next to your other CapCut projects and changes none of them. Every clip, the logo and the song stay separate. CapCut for Windows has to be installed and opened once first.
 
-CapCut for Windows has to be installed and opened once first. If its projects are somewhere unusual, choose that folder under **Settings**. Keep the edit's folder in `Videos\FPS Clipper Edits`, because the project uses the clips inside it.
+**Use in Resolve** copies the timeline's path. In Resolve, use File > Import > Timeline and paste it.
 
-## DaVinci Resolve
-
-Press **Copy Resolve path**, then use File > Import > Timeline in Resolve and paste it.
+Keep the export's folder in `Videos\FPS Clipper Edits`, because both use the clips inside it.
 
 ## Run it from source
 
@@ -45,16 +44,17 @@ Build the app:
 pyinstaller "FPS Clipper Studio.spec" --noconfirm
 ```
 
-Check the CapCut projects:
+Run the tests:
 
 ```powershell
+python tests/test_picks.py
 python tests/test_capcut.py
 ```
 
 ## Good to know
 
-- **Make my edit** reads the 2560x1440 Apex HUD. Other 16:9 sizes are scaled. A big HUD update could make it miss kills.
-- For other games, mark your kill icon once, then export a timeline.
+- It reads the 2560x1440 Apex HUD. Other 16:9 sizes are scaled. A big HUD update could make it miss kills.
+- For other games, you show the app your kill icon once.
 - Everything runs on your PC. Recordings, scans and settings stay out of this repository.
 - Popular songs can get copyright claims. No songs are included.
 

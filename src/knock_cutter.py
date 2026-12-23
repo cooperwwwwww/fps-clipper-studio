@@ -149,7 +149,7 @@ def main():
     parser.add_argument('--before',type=float,default=3);parser.add_argument('--after',type=float,default=1)
     parser.add_argument('--minimum-damage',type=int,default=100)
     parser.add_argument('--multi-mode',default='knock_or_kill',choices=['knock_or_kill','eliminations'])
-    parser.add_argument('--rebuild-only',action='store_true');parser.add_argument('--preview-only',action='store_true')
+    parser.add_argument('--rebuild-only',action='store_true');parser.add_argument('--preview-only',action='store_true');parser.add_argument('--no-export',action='store_true')
     parser.add_argument('--name',default='Apex Highlights');parser.add_argument('--limit',type=int)
     parser.add_argument('--game',choices=list(game_profiles.GAMES),default='apex')
     args=parser.parse_args()
@@ -180,7 +180,7 @@ def main():
             try:decisions=json.loads((ROOT/'data'/'edit-decisions.json').read_text(encoding='utf-8'))
             except (OSError,ValueError):decisions={}
             edited,edited_rows=apply_edits(plan,rows,decisions)
-            if force_export and edited['segments']:latest=publish(records,args.output,active_options,args.name)
+            if force_export and not args.no_export and edited['segments']:latest=publish(records,args.output,active_options,args.name)
             elapsed=time.monotonic()-started
             done=len(records)+len(failures)
             rate=run_checked/max(elapsed,.001)
