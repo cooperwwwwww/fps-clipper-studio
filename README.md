@@ -14,7 +14,7 @@ Give it a folder of Apex Legends videos, press **Edit**, and get a finished mont
 
 ## How to use it
 
-1. Put your Apex videos in a folder.
+1. Put your Apex videos in a folder. Folders inside it are searched too.
 2. Drop the folder on the app, or click to choose it.
 3. Press **Edit**.
 
@@ -59,11 +59,13 @@ Run the tests:
 ```powershell
 python tests/test_picks.py
 python tests/test_saving.py
+python tests/test_folders.py
 python tests/test_capcut.py
 ```
 
 ## Good to know
 
+- It finds kills by the "Knocked down" message, so Control and other respawn modes don't work. Videos of other games and finished edits are skipped.
 - It reads the 2560x1440 Apex HUD. Other 16:9 sizes are scaled. A big HUD update could make it miss kills.
 - For other games, you show the app your kill icon once.
 - Everything runs on your PC. Recordings, scans and settings stay out of this repository.

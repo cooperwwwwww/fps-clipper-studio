@@ -1,17 +1,31 @@
 """Which videos to use: a whole folder, or just the files that were dropped in."""
-import hashlib,json
+import hashlib,json,os,re
 from pathlib import Path
-KINDS=('.mp4','.mkv','.mov','.webm')
+KINDS=('.mp4','.mkv','.mov','.webm','.m4v','.avi','.ts','.m2ts','.flv','.wmv')
+OTHERS=('overwatch','valorant','thefinals','counterstrike','cs2','csgo','fortnite','callofduty','blackops','warzone','rainbowsix','fragpunk','marvelrivals','battlefield','destiny','halo','rocketleague','minecraft','roblox','grandtheftauto','gtav','leagueoflegends','rust','tarkov','discovery')
+SKIP={'appdata','node_modules','windows','program files','program files (x86)','programdata','$recycle.bin','system volume information'}
 def is_video(path):return path.is_file() and path.suffix.lower() in KINDS and not path.name.startswith('.')
-def ours(path):return (path.parent/'edit.json').exists() or (path.parent.parent/'edit.json').exists()   # videos this app made
-def in_folder(folder,game='apex',everything=False,inside=False):
-    """Videos in a folder. Looks inside its folders too when asked, or when there are none at the top."""
-    folder=Path(folder);found=[p for p in folder.glob('*') if is_video(p)] if not inside else []
-    if not found:found=[p for p in folder.rglob('*') if is_video(p)]
-    found=[p for p in found if not ours(p)]
-    # Recorders name files after the game. When some are named for Apex, the others are other games.
-    named=[p for p in found if p.name.lower().startswith('apex')]
-    return named if game=='apex' and named and not everything else found
+def plain(name):return re.sub(r'[^a-z0-9]','',name.lower())   # some recorders hide odd characters in game names
+def dated(name):return bool(re.search(r'20\d\d[-._ ]?[01]\d[-._ ]?[0-3]\d',name))
+def walk(folder):
+    """Every video in a folder and in all the folders inside it, except videos this app made."""
+    for place,inside,names in os.walk(folder):
+        if 'edit.json' in names:inside[:]=[];continue
+        inside[:]=[d for d in inside if d.lower() not in SKIP and not d.startswith('.')]
+        for name in names:
+            path=Path(place)/name
+            if path.suffix.lower() in KINDS and not name.startswith('.'):yield path
+def in_folder(folder,game='apex',everything=False):
+    """The videos to search. For Apex, recordings of other games and finished edits are left out."""
+    found=[];seen=set()
+    for path in walk(folder):
+        try:same=(path.name.lower(),path.stat().st_size)
+        except OSError:continue
+        if same not in seen:seen.add(same);found.append(path)   # a copy in another folder counts once
+    if game!='apex' or everything:return found
+    mine=[p for p in found if not plain(p.stem).startswith(OTHERS)]
+    # Recorders put the game or the date in the name. Finished edits have neither, so they only count when there is nothing else.
+    return [p for p in mine if 'apex' in plain(p.stem) or dated(p.stem)] or mine or found
 def given(paths):
     """What was dropped or chosen: (folder, files or None). One folder stays a folder, so new videos in it count next time."""
     paths=[Path(p) for p in paths if Path(p).exists()]

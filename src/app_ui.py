@@ -6,11 +6,11 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray,QPropertyAnimation,QRectF,Qt,QTimer,Signal
 from PySide6.QtGui import QColor,QGuiApplication,QIcon,QImage,QKeySequence,QPainter,QPen,QPixmap,QShortcut
 from PySide6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
-import capcut_draft,style_config
+import capcut_draft,inputs,style_config
 from app_core import Core,DATA,GAMES,SPEEDS,clock,day_name
 from app_widgets import *
-VERSION='7.0'
-HOME,EXPORTS,SETTINGS,PICK,EXPORT=range(5)
+VERSION='7.1'
+HOME,EXPORTS,SETTINGS,PICK,EXPORT=range(5);KINDS=' '.join('*'+k for k in inputs.KINDS)
 
 def rows(*items,spacing=8,margins=(0,0,0,0),vertical=False):
     box=(QVBoxLayout if vertical else QHBoxLayout)();box.setContentsMargins(*margins);box.setSpacing(spacing)
@@ -105,7 +105,8 @@ class Window(QMainWindow):
         box=rows(self.drop,rows(None,self.pick_files,None),small('Song'),song,small('Make'),makes,self.home_problem,self.edit_button,rows(None,self.by_hand,None),vertical=True,spacing=8);box.insertSpacing(2,8);box.insertSpacing(5,10);box.insertSpacing(8,18);box.addStretch(1)
         inner=QWidget();inner.setMaximumWidth(720);inner.setLayout(box);page=QWidget();line=QHBoxLayout(page);line.setContentsMargins(28,28,28,20);line.addStretch(1);line.addWidget(inner,20);line.addStretch(1);return page
     def show_home(self,problem=''):
-        n=len(self.core.videos());folder=self.core.folder;self.drop.tell(f'{many(n,"video")} ready' if n else 'Drop your videos here',(f'From {folder.name or folder}. Click to choose another folder.' if n else 'Drop a folder or some videos, or click to choose a folder.'),bool(n));self.edit_button.setEnabled(bool(n) and any(w.isChecked() for w in self.makes.values()));self.by_hand.setVisible(bool(n))
+        found=self.core.videos();n=len(found);folder=self.core.folder;places={Path(f).parent for f in found}-{folder};inner=f' and {many(len(places),"folder")} inside it' if places and not self.core.files else ''
+        self.drop.tell(f'{many(n,"video")} ready' if n else 'Drop your videos here',(f'From {folder.name or folder}{inner}. Click to choose another folder.' if n else 'Drop a folder or some videos, or click to choose a folder.'),bool(n));self.edit_button.setEnabled(bool(n) and any(w.isChecked() for w in self.makes.values()));self.by_hand.setVisible(bool(n))
         self.home_problem.setText(problem);self.home_problem.setVisible(bool(problem))
     def makes_changed(self,*_):self.core.save_prefs(outputs=[k for k,w in self.makes.items() if w.isChecked()]);self.show_home()
     def edit(self):
@@ -117,12 +118,12 @@ class Window(QMainWindow):
         if self.core.busy() or self.core.auto:self.note.say('Wait until this is done, then add your videos.');return
         self.player.stop();self.current=None
         if self.core.give(paths):self.go(HOME);self.folder_text.setText(str(self.core.folder))
-        else:self.go(HOME);self.show_home('There are no videos in there. The app takes MP4, MKV, MOV and WebM files.')
+        else:self.go(HOME);self.show_home('There are no videos in there. It takes MP4, MKV, MOV, AVI and most other video files.')
     def choose_folder(self):
         path=QFileDialog.getExistingDirectory(self,'Choose the folder your videos are in',str(self.core.folder if self.core.has_videos() else Path.home()/'Videos'))
         if path:self.give([path])
     def choose_files(self):
-        paths,_=QFileDialog.getOpenFileNames(self,'Choose your videos',str(self.core.folder if self.core.has_videos() else Path.home()/'Videos'),'Videos (*.mp4 *.mkv *.mov *.webm)')
+        paths,_=QFileDialog.getOpenFileNames(self,'Choose your videos',str(self.core.folder if self.core.has_videos() else Path.home()/'Videos'),'Videos ('+KINDS+')')
         if paths:self.give(paths)
     def dragEnterEvent(self,event):
         if event.mimeData().hasUrls():event.acceptProposedAction();self.drop.hover(True)
@@ -205,7 +206,7 @@ class Window(QMainWindow):
         self.look_at_picks()
         if not self.core.clips:self.show_clips()
     def open_recording(self):
-        path,_=QFileDialog.getOpenFileName(self,'Open a recording',str(self.core.folder),'Videos (*.mp4 *.mkv *.mov *.webm);;All files (*.*)')
+        path,_=QFileDialog.getOpenFileName(self,'Open a recording',str(self.core.folder),'Videos ('+KINDS+');;All files (*.*)')
         if not path:return
         import media
         try:length=media.probe(path)['duration']
@@ -328,7 +329,7 @@ class Window(QMainWindow):
         after=SliderRow('Clips before my logo',1,10,1,max(1,s['logo_after_clips']),'',0);after.changed.connect(lambda v:later(logo_after_clips=int(v)));after.setMaximumWidth(410);box.addWidget(after);self.logo_name=label('',13,soft=True);box.addLayout(rows(button('Change logo',self.choose_logo),button('Use my two_derr logo',lambda:(c.set_style(logo=''),self.show_logo()),flat=True),self.logo_name,None));self.show_logo()
         section('More');speed=QComboBox();speed.addItems(SPEEDS);speed.setCurrentText(c.prefs.get('speed','Fast'));speed.currentTextChanged.connect(lambda v:c.save_prefs(speed=v));field('Search speed',speed,'Use Low load if you are playing.');game=QComboBox();game.addItems(list(GAMES.values()));game.setCurrentText(GAMES[c.game]);game.currentTextChanged.connect(self.choose_game);field('Game',game,'For other games you show the app your kill icon once.')
         for w in (speed,game):w.setMinimumWidth(250);w.wheelEvent=lambda e:e.ignore()
-        for key,title in [('recursive','Also look in folders inside my recordings folder'),('all_files','Look at every video, whatever its name')]:w=QCheckBox(title);w.setChecked(bool(c.config[key]));w.toggled.connect(lambda v,key=key:c.set_config(**{key:v}));box.addWidget(w)
+        for key,title in [('all_files','Use every video in the folder, even other games and finished edits')]:w=QCheckBox(title);w.setChecked(bool(c.config[key]));w.toggled.connect(lambda v,key=key:c.set_config(**{key:v}));box.addWidget(w)
         cpu=QCheckBox('Search without the graphics card');cpu.setChecked(c.config.get('decoder')=='cpu');cpu.toggled.connect(lambda v:c.set_config(decoder='cpu' if v else 'auto'));box.addWidget(cpu)
         def place(title,action,text):self_text=label('',13,soft=True,wrap=True);w=button(text,action);words=rows(label(title,14),self_text,vertical=True,spacing=2);line=rows(words,w,spacing=20,margins=(0,6,0,6));line.setStretch(0,1);box.addLayout(line);return self_text
         self.where=place('Where videos are saved',self.choose_output,'Change');self.where.setText(str(style_config.output_folder(s)));self.capcut_where=place('CapCut projects folder',self.choose_capcut,'Change');self.show_capcut();place('Missed a kill?',self.open_recording,'Add a clip by hand').setText('Open a recording and choose the moment yourself.');place('Something wrong?',lambda:self.open(str(DATA/'edit.log')),'Open log').setText('The log says what the last export did.')

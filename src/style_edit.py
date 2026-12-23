@@ -26,7 +26,7 @@ def candidates(folder,style,cache=None,everything=False,files=None):
     """Scanned knocks, minus the clips removed in the editor. everything=True keeps those and low damage too."""
     import knock_cutter
     from edit_model import apply_edits
-    folder=Path(folder).resolve();files=sorted(files or inputs.in_folder(folder,'apex',knock_cutter.settings().get('all_files'),knock_cutter.settings().get('recursive')))
+    folder=Path(folder).resolve();files=sorted(files or inputs.in_folder(folder,'apex',knock_cutter.settings().get('all_files')))
     records=knock_cutter.cached_records(files,Path(cache or APP_ROOT/'data'/'scan-cache'))
     options=knock_cutter.options(knock_cutter.settings());options.update(minimum=0,include_knocks=True,include_kills=True,allow_unknown=True)
     try:decisions=json.loads((APP_ROOT/'data'/'edit-decisions.json').read_text(encoding='utf-8'))
@@ -359,14 +359,14 @@ def find_cuts(folder,report=lambda **k:None,cache=None,target=None,files=None):
     style=load_style();events,skipped,recordings=candidates(folder,style,cache,everything=True,files=files)
     def analyzing(done,total,text):stop_requested();report(stage='analyzing',text=f'{done} of {total}',part=done/total)
     asked={id(e):e['t'] for e in events};events=style_analyze.analyze(events,analyzing,memory=APP_ROOT/'data'/'moments.json')
-    good,_=choose([dict(e) for e in events],style);clips=[]
+    good,_=choose([dict(e) for e in events],style);history=load_history();clips=[]
     for e in events:
         match=next((g for g in good if g['file']==e['file'] and abs(g['knock']-e['knock'])<.2),None);bullet=e.get('bullet')
         if match:first=match['first']
         elif bullet and .1<e['knock']-e['first']<=6:first=e['first']
         else:first=max(0,e['knock']-2)
         c=dict(file=e['file'],first=first,knock=max(e['knock'],first+.05),damage=(match or e)['damage'],pause=bullet['pause'] if bullet else 0,liked=bool(match and match['liked']),clock=(style_analyze.recording_clock(e['file']) or 0)+e['knock'])
-        c.update(id=hashlib.sha256(f'{Path(e["file"]).name}|{asked[id(e)]:.2f}'.encode()).hexdigest()[:16],best=bool(match),score=round(score({**c,'damage':c['damage'] or 0}),2),duration=e['info']['duration'],info={k:e['info'][k] for k in ('duration','width','height')});clips.append(c)
+        c.update(id=hashlib.sha256(f'{Path(e["file"]).name}|{asked[id(e)]:.2f}'.encode()).hexdigest()[:16],best=bool(match),gone=remembered(history,e) is False,score=round(score({**c,'damage':c['damage'] or 0}),2),duration=e['info']['duration'],info={k:e['info'][k] for k in ('duration','width','height')});clips.append(c)
     atomic_json(target or CUTS,dict(folder=inputs.key(folder,[str(f) for f in files] if files else None),recordings=recordings,clips=sorted(clips,key=lambda c:-c['clock'])));return clips
 def picked(job,report=lambda **k:None):
     """Exports exactly the clips in the job, all of them."""

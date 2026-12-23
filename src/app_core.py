@@ -3,7 +3,7 @@
 Status files are only read when they change, and clips are only recalculated when something about
 them changed, so an idle window costs almost nothing.
 """
-import json,os,re,subprocess,sys,uuid
+import json,os,re,subprocess,sys,time,uuid
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import QObject,QTimer,Signal
@@ -72,11 +72,14 @@ class Core(QObject):
     def give(self,paths):
         """Takes a folder or video files. False when there is nothing usable in them."""
         folder,files=inputs.given(paths)
-        if folder is None or not (files or inputs.in_folder(folder,self.game,self.config['all_files'],self.config['recursive'])):return False
+        if folder is None or not (files or inputs.in_folder(folder,self.game,self.config['all_files'])):return False
         self.save_prefs(folder=str(folder),files=files);self.forget();return True
     def videos(self):
+        """What Edit will use. Counted again at most every few seconds, since folders can be big."""
         if not self.has_videos():return []
-        return [f for f in self.files if Path(f).is_file()] if self.files else inputs.in_folder(self.folder,self.game,self.config['all_files'],self.config['recursive'])
+        now=(self.here,self.game,self.config['all_files']);kept=getattr(self,'counted',None)
+        if not kept or kept[0]!=now or time.monotonic()-kept[1]>4:self.counted=kept=(now,time.monotonic(),[f for f in self.files if Path(f).is_file()] if self.files else inputs.in_folder(self.folder,self.game,self.config['all_files']))
+        return kept[2]
     def listing(self):
         if not self.files:return []
         atomic_json(DATA/'given.json',dict(files=self.files));return ['--list',str(DATA/'given.json')]
@@ -132,6 +135,10 @@ class Core(QObject):
         good=sorted((c for c in rest if c.get('best')),key=lambda c:-c['score']) or ([] if added else sorted(rest,key=lambda c:-(c['damage'] or 0)));best=list(added);total=sum(c['length'] for c in added)
         for c in good:
             if total+c['length']<=180:best.append(c);total+=c['length']
+        if total<30 and not added:
+            # Only a few videos: add the next best real kills, so there is something to watch.
+            for c in sorted((c for c in rest if c not in best and not c.get('gone') and (c['damage'] or 0)>=self.style['minimum_damage'] and c['length']<8),key=lambda c:-c['score']):
+                if total+c['length']<=30:best.append(c);total+=c['length']
         return best
     def clear(self):
         here={c['id'] for c in self.clips};self.picks=[k for k in self.picks if k not in here];self.save_picks('unpicking all')

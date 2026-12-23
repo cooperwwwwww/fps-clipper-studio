@@ -166,7 +166,7 @@ def main():
         args.cache.mkdir(parents=True,exist_ok=True);args.output.mkdir(parents=True,exist_ok=True)
         initial=settings(args.before,args.after,args.minimum_damage,args.multi_mode)
         import inputs
-        files=inputs.listed(args.list) if args.list else inputs.in_folder(args.folder,args.game,initial.get('all_files'),initial.get('recursive'));source=inputs.key(args.folder,[str(f) for f in files] if args.list else None)
+        files=inputs.listed(args.list) if args.list else inputs.in_folder(args.folder,args.game,initial.get('all_files'));source=inputs.key(args.folder,[str(f) for f in files] if args.list else None)
         files=sorted(files,key=lambda p:p.stat().st_mtime,reverse=True)
         if args.limit:files=files[:args.limit]
         records=cached_records(files,args.cache,args.game);known={r['file'] for r in records};cache_count=len(records)
