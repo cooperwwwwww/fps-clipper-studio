@@ -6,8 +6,9 @@ PyInstaller: https://pyinstaller.org/ (GPL with bootloader distribution exceptio
 RapidOCR: https://github.com/RapidAI/RapidOCR (Apache-2.0)
 ONNX Runtime: https://github.com/microsoft/onnxruntime (MIT)
 OpenCV: https://github.com/opencv/opencv (Apache-2.0)
-PyQt6: https://www.riverbankcomputing.com/software/pyqt/ (GPL v3)
-Qt 6: https://www.qt.io/ (LGPL v3)
+PySide6 and Qt 6: https://doc.qt.io/qtforpython-6/ (LGPL v3, see LGPL-3.0.txt and GPL-3.0.txt)
+Qt source code: https://download.qt.io/official_releases/
+  Qt is used unchanged, as separate files in _internal/PySide6 that you may replace.
 NumPy: https://github.com/numpy/numpy (BSD)
 Pillow: https://github.com/python-pillow/Pillow (MIT-CMU)
 PyAV: https://github.com/PyAV-Org/PyAV (BSD)

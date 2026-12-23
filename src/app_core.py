@@ -6,7 +6,7 @@ them changed, so an idle window costs almost nothing.
 import json,os,re,subprocess,sys,uuid
 from datetime import datetime
 from pathlib import Path
-from PyQt6.QtCore import QObject,QTimer,pyqtSignal
+from PySide6.QtCore import QObject,QTimer,Signal
 import capcut_draft,scan_control
 from export_store import atomic_json
 from games import GAMES,ready
@@ -34,11 +34,11 @@ def recorded(path):
 
 class Core(QObject):
     """What the window shows. The clips are the exact cuts that get exported."""
-    clips_changed=pyqtSignal()
-    status_changed=pyqtSignal(dict)      # kind, title, detail, part (0-1 or None), busy
-    exported=pyqtSignal(dict)
-    failed=pyqtSignal(str)
-    message=pyqtSignal(str)
+    clips_changed=Signal()
+    status_changed=Signal(dict)      # kind, title, detail, part (0-1 or None), busy
+    exported=Signal(dict)
+    failed=Signal(str)
+    message=Signal(str)
 
     def __init__(self,poll=True):
         super().__init__();self.prefs=read(APP_ROOT/'app-settings.json',{});self.config={**DEFAULTS,**read(APP_ROOT/'cut-settings.json',{})};self.style=style_config.load_style()

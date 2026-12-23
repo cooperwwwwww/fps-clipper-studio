@@ -3,13 +3,13 @@ import base64,ctypes,os,sys,threading
 os.environ.setdefault('QT_LOGGING_RULES','qt.multimedia.*=false')
 from datetime import datetime
 from pathlib import Path
-from PyQt6.QtCore import QByteArray,QPropertyAnimation,QRectF,Qt,QTimer,pyqtSignal
-from PyQt6.QtGui import QColor,QGuiApplication,QIcon,QImage,QKeySequence,QPainter,QPen,QPixmap,QShortcut
-from PyQt6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
+from PySide6.QtCore import QByteArray,QPropertyAnimation,QRectF,Qt,QTimer,Signal
+from PySide6.QtGui import QColor,QGuiApplication,QIcon,QImage,QKeySequence,QPainter,QPen,QPixmap,QShortcut
+from PySide6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
 import capcut_draft,style_config
 from app_core import Core,DATA,GAMES,SPEEDS,clock,day_name
 from app_widgets import *
-VERSION='6.1'
+VERSION='6.2'
 PICK,EXPORTS,SETTINGS,EXPORT=range(4)
 
 def rows(*items,spacing=8,margins=(0,0,0,0),vertical=False):
@@ -24,7 +24,7 @@ def scrolling(content,width=860):
     area=QScrollArea();area.setWidgetResizable(True);area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);holder=QWidget();outer=QHBoxLayout(holder);outer.setContentsMargins(28,20,28,28);inner=QWidget();inner.setMaximumWidth(width);inner.setLayout(content);outer.addWidget(inner,1);outer.addStretch(0);area.setWidget(holder);return area
 
 class SliderRow(QWidget):
-    changed=pyqtSignal(float)
+    changed=Signal(float)
     def __init__(self,title,low,high,step,value,unit='s',digits=2,help=''):
         super().__init__();self.step=step;self.unit=unit;self.digits=digits;self.slider=QSlider(Qt.Orientation.Horizontal);self.slider.setRange(round(low/step),round(high/step));self.slider.setAccessibleName(title);self.slider.wheelEvent=lambda e:e.ignore()
         self.shown=label('',17,True,head=True);self.shown.setAlignment(Qt.AlignmentFlag.AlignRight);box=QGridLayout(self);box.setContentsMargins(0,8,0,8);box.setVerticalSpacing(6);box.addWidget(label(title,14),0,0);box.addWidget(self.shown,0,1);box.addWidget(self.slider,1,0,1,2)
@@ -60,7 +60,7 @@ class MarkIcon(QDialog):
 def many(n,word='clip'):return f'{n} {word}'+('' if n==1 else 's')
 
 class Window(QMainWindow):
-    frame_ready=pyqtSignal(object,str)
+    frame_ready=Signal(object,str)
     def __init__(self,core=None):
         super().__init__();self.core=core or Core();self.pictures=Pictures();self.free=None;self.current=None;self.result=None;self.setWindowTitle('FPS Clipper Studio');self.setMinimumSize(980,700);self.setStyleSheet(SHEET)
         icon_file=Path(getattr(sys,'_MEIPASS',Path(__file__).parent))/'studio.ico'
@@ -92,7 +92,7 @@ class Window(QMainWindow):
         if page!=PICK and self.player.playing():self.player.toggle();self.play_look()
         if page==EXPORTS:self.fill_exports()
         if page==SETTINGS:self.show_capcut()
-    def closeEvent(self,event):self.player.stop();self.pictures.forget_queue();self.core.save_prefs(window=base64.b64encode(bytes(self.saveGeometry())).decode());super().closeEvent(event)
+    def closeEvent(self,event):self.player.stop();self.pictures.forget_queue();self.core.save_prefs(window=base64.b64encode(self.saveGeometry().data()).decode());super().closeEvent(event)
 
     # ----- pick clips -----
     def pick_page(self):

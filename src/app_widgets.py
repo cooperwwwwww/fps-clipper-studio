@@ -1,11 +1,11 @@
 """Drawn pieces of the window: colours, buttons, clip wall, player, trim bar, timeline and timing picture."""
 import hashlib,subprocess,sys
 from pathlib import Path
-from PyQt6.QtCore import (QAbstractListModel,QEasingCurve,QModelIndex,QObject,QPointF,QRect,QRectF,QRunnable,QSize,Qt,QThreadPool,QTimer,QUrl,QVariantAnimation,pyqtSignal)
-from PyQt6.QtGui import (QColor,QFont,QFontMetrics,QImage,QLinearGradient,QPainter,QPainterPath,QPen,QPixmap,QPixmapCache)
-from PyQt6.QtMultimedia import QAudioOutput,QMediaPlayer
-from PyQt6.QtMultimediaWidgets import QVideoWidget
-from PyQt6.QtWidgets import (QAbstractItemView,QHBoxLayout,QLabel,QListView,QPushButton,QSizePolicy,QSlider,QStyle,QStyledItemDelegate,QVBoxLayout,QWidget)
+from PySide6.QtCore import (QAbstractListModel,QEasingCurve,QModelIndex,QObject,QPointF,QRect,QRectF,QRunnable,QSize,Qt,QThreadPool,QTimer,QUrl,QVariantAnimation,Signal)
+from PySide6.QtGui import (QColor,QFont,QFontMetrics,QImage,QLinearGradient,QPainter,QPainterPath,QPen,QPixmap,QPixmapCache)
+from PySide6.QtMultimedia import QAudioOutput,QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (QAbstractItemView,QHBoxLayout,QLabel,QListView,QPushButton,QSizePolicy,QSlider,QStyle,QStyledItemDelegate,QVBoxLayout,QWidget)
 from app_core import DATA,clock
 
 INK='#0F1013';PANEL='#17191E';RAISED='#21242B';LINE='#2B2F38';TEXT='#ECEEF1';SOFT='#9CA3AF';FAINT='#6B7280'
@@ -62,7 +62,7 @@ def label(text='',size=14,bold=False,soft=False,head=False,wrap=False):
 # ---------- pictures ----------
 class Pictures(QObject):
     """Loads one small picture per clip, quietly, and keeps it on disk for next time."""
-    ready=pyqtSignal(str)
+    ready=Signal(str)
     def __init__(self):
         super().__init__();self.pool=QThreadPool();self.pool.setMaxThreadCount(2);self.asked=set();self.folder=DATA/'thumbs';Bridge.instance();QPixmapCache.setCacheLimit(160*1024)
     def name(self,path,moment):return hashlib.sha1(f'{path}|{moment:.2f}'.encode()).hexdigest()[:20]
@@ -86,7 +86,7 @@ class Picture(QRunnable):
         except (OSError,subprocess.SubprocessError,RuntimeError):pass
 class Bridge(QObject):
     """Hands finished pictures to the window's own thread, where pixmaps have to be made."""
-    done=pyqtSignal(object,str,QImage);_one=None
+    done=Signal(object,str,QImage);_one=None
     @classmethod
     def instance(cls):
         if cls._one is None:cls._one=cls();cls._one.done.connect(cls._one.keep)
@@ -136,7 +136,7 @@ class Card(QStyledItemDelegate):
         p.setFont(self.small);p.setPen(QColor(SOFT));p.drawText(words,Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignRight,clip['when'].split(',')[0]);p.restore()
 class Wall(QListView):
     """Click a picture to watch it. Click its box, or press Enter, to put it in the video."""
-    pick=pyqtSignal(str);watch=pyqtSignal(str);play=pyqtSignal()
+    pick=Signal(str);watch=Signal(str);play=Signal()
     def __init__(self,pictures):
         super().__init__();self.watching=None;self.empty='';self.setViewMode(QListView.ViewMode.IconMode);self.setResizeMode(QListView.ResizeMode.Adjust);self.setMovement(QListView.Movement.Static);self.setUniformItemSizes(True);self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel);self.verticalScrollBar().setSingleStep(28);self.setMouseTracking(True);self.setAccessibleName('Clips');self.setGridSize(QSize(170,126));self.setModel(Clips());self.setItemDelegate(Card(pictures,self))
@@ -175,7 +175,7 @@ class Wall(QListView):
 
 # ---------- trim bar ----------
 class Trim(QWidget):
-    seek=pyqtSignal(float);changed=pyqtSignal(float,float)
+    seek=Signal(float);changed=Signal(float,float)
     def __init__(self):super().__init__();self.setFixedHeight(46);self.setMouseTracking(True);self.start=self.end=self.low=0;self.high=1;self.now=0;self.marks=[];self.drag=None;self.setAccessibleName('Clip length');self.setToolTip('Drag the white ends to make the clip longer or shorter')
     def show_clip(self,clip):
         self.start,self.end=clip['in'],clip['out'];limit=float(clip.get('source_duration',clip['out']));room=max(1.5,(self.end-self.start)*.35);self.low=max(0,self.start-room);self.high=min(limit,self.end+room);self.marks=[r['event_seconds'] for r in clip.get('events',[]) if r['event_type']=='knock'];self.update()
@@ -206,7 +206,7 @@ class Trim(QWidget):
 
 # ---------- player ----------
 class Player(QWidget):
-    ended=pyqtSignal();trimmed=pyqtSignal(float,float);position=pyqtSignal(float)
+    ended=Signal();trimmed=Signal(float,float);position=Signal(float)
     def __init__(self,muted=True):
         super().__init__();self.clip=None;self.waiting=None;self.target=None;self.tries=0;self.run=False;box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
         self.video=QVideoWidget();self.video.setFixedHeight(225);self.video.setStyleSheet('background:#000;');box.addWidget(self.video)

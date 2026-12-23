@@ -2,6 +2,14 @@
 
 Finds your knocks in Apex Legends recordings and turns the ones you pick into a finished video. Windows only.
 
+## Download
+
+**[Download the latest version](https://github.com/cooperwwwwww/fps-clipper-studio/releases/latest)** for Windows 10 or 11, 64-bit.
+
+1. Download the zip and unzip the whole folder.
+2. Open `FPS Clipper Studio.exe`. Windows may say it doesn't know the app, because it isn't signed. If you trust it, choose **More info**, then **Run anyway**.
+3. In **Settings**, choose the folder your Apex recordings are in, and your own logo if you want one.
+
 ![The export page](docs/export.png)
 
 ## How to use it
