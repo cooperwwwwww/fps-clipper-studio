@@ -1,0 +1,21 @@
+# Your own recordings, scans, settings and edits never belong in the repository
+data/
+Timelines/
+app-settings.json
+cut-settings.json
+my-style.json
+style-history.json
+scanner.lock
+*.log
+*.mp4
+*.mov
+*.mkv
+*.mp3
+*.wav
+!src/assets/logo.mp4
+# Builds
+build/
+dist/
+__pycache__/
+*.pyc
+.venv/

@@ -1,0 +1,19 @@
+This application bundles third-party components. Their packaged license and
+metadata files are retained under _internal. Project/source links:
+
+CPython: https://www.python.org/ (PSF license)
+PyInstaller: https://pyinstaller.org/ (GPL with bootloader distribution exception)
+RapidOCR: https://github.com/RapidAI/RapidOCR (Apache-2.0)
+ONNX Runtime: https://github.com/microsoft/onnxruntime (MIT)
+OpenCV: https://github.com/opencv/opencv (Apache-2.0)
+PyQt6: https://www.riverbankcomputing.com/software/pyqt/ (GPL v3)
+Qt 6: https://www.qt.io/ (LGPL v3)
+NumPy: https://github.com/numpy/numpy (BSD)
+Pillow: https://github.com/python-pillow/Pillow (MIT-CMU)
+PyAV: https://github.com/PyAV-Org/PyAV (BSD)
+imageio-ffmpeg: https://github.com/imageio/imageio-ffmpeg (BSD)
+FFmpeg: https://ffmpeg.org/ (see FFMPEG-LICENSE.txt for this binary's license)
+FFmpeg source: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+FFmpeg binary build recipes: https://github.com/imageio/imageio-binaries
+
+Other bundled dependencies retain their own licenses and notices in _internal.

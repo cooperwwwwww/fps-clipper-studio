@@ -1,0 +1,9 @@
+PyQt6
+rapidocr-onnxruntime==1.4.4
+onnxruntime
+opencv-python
+numpy
+Pillow
+av
+imageio-ffmpeg==0.6.0
+pyinstaller
