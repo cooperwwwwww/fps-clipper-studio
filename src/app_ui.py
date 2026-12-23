@@ -7,9 +7,9 @@ from PyQt6.QtCore import QByteArray,QPropertyAnimation,QRectF,Qt,QTimer,pyqtSign
 from PyQt6.QtGui import QColor,QGuiApplication,QIcon,QImage,QKeySequence,QPainter,QPen,QPixmap,QShortcut
 from PyQt6.QtWidgets import (QApplication,QBoxLayout,QButtonGroup,QCheckBox,QComboBox,QDialog,QFileDialog,QFrame,QGraphicsOpacityEffect,QGridLayout,QHBoxLayout,QLabel,QLineEdit,QMainWindow,QScrollArea,QSlider,QStackedWidget,QVBoxLayout,QWidget)
 import capcut_draft,style_config
-from app_core import Core,DATA,GAMES,SPEEDS,clock
+from app_core import Core,DATA,GAMES,SPEEDS,clock,day_name
 from app_widgets import *
-VERSION='6.0'
+VERSION='6.1'
 PICK,EXPORTS,SETTINGS,EXPORT=range(4)
 
 def rows(*items,spacing=8,margins=(0,0,0,0),vertical=False):
@@ -68,10 +68,10 @@ class Window(QMainWindow):
         root=QWidget();root.setObjectName('root');self.setCentralWidget(root);self.pages=QStackedWidget();self.tabs=QButtonGroup(self);head=rows(spacing=10,margins=(28,12,28,0));head.addWidget(Wordmark());head.addSpacing(26)
         for n,name in enumerate(['Pick clips','My exports','Settings']):
             b=button(name);b.setProperty('tab',True);b.setCheckable(True);self.tabs.addButton(b,n);head.addWidget(b)
-        head.addStretch(1);self.tabs.button(0).setChecked(True);self.tabs.idClicked.connect(self.go)
+        self.find_button=button('Find new kills',self.find_kills,flat=True);head.addStretch(1);head.addWidget(self.find_button);self.tabs.button(0).setChecked(True);self.tabs.idClicked.connect(self.go)
         for page in (self.pick_page(),self.exports_page(),self.settings_page(),self.export_page()):self.pages.addWidget(page)
         root.setLayout(rows(head,self.pages,vertical=True,spacing=0));self.note=Note(root);self.frame_ready.connect(self.mark_frame)
-        c=self.core;c.clips_changed.connect(self.show_clips);c.status_changed.connect(self.show_status);c.message.connect(self.note.say);c.exported.connect(self.export_done);c.failed.connect(self.export_failed);QShortcut(QKeySequence('F5'),self,activated=self.find_kills)
+        c=self.core;c.clips_changed.connect(self.show_clips);c.status_changed.connect(self.show_status);c.message.connect(self.note.say);c.exported.connect(self.export_done);c.failed.connect(self.export_failed);[QShortcut(QKeySequence(k),self,activated=f) for k,f in (('F5',self.find_kills),('Ctrl+Z',self.undo),('Ctrl+Y',self.redo),('Ctrl+Shift+Z',self.redo))]
         self.place();self.show_clips();self.show_status(c.last or c.describe());QTimer.singleShot(200,self.dark_title)
 
     # ----- window -----
@@ -84,8 +84,7 @@ class Window(QMainWindow):
         try:v=ctypes.c_int(1);ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.winId()),20,ctypes.byref(v),4);color=ctypes.c_int(0x13100F);ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.winId()),35,ctypes.byref(color),4)
         except (AttributeError,OSError):pass
     def resizeEvent(self,event):
-        super().resizeEvent(event);self.note.leave();tall=self.width()<1080 or self.height()>self.width()*1.05
-        if tall!=getattr(self,'tall',None):self.tall=tall;self.split.setDirection(QBoxLayout.Direction.TopToBottom if tall else QBoxLayout.Direction.LeftToRight);self.split.setStretch(0,5 if tall else 6);self.split.setStretch(1,4 if tall else 5)
+        super().resizeEvent(event);self.note.leave()
     def go(self,page):
         self.note.leave()
         if page==PICK and self.core.exporting():page=EXPORT
@@ -97,32 +96,50 @@ class Window(QMainWindow):
 
     # ----- pick clips -----
     def pick_page(self):
-        page=QWidget();self.sort=QButtonGroup(self);sorts=rows(spacing=2)
-        for n,name in enumerate(['Best first','Newest first','Picked']):b=button(name);b.setProperty('pick',True);b.setCheckable(True);self.sort.addButton(b,n);sorts.addWidget(b)
-        self.sort.button(0).setChecked(True);self.sort.idClicked.connect(lambda *_:(self.show_clips(),self.wall.verticalScrollBar().setValue(0)))
-        self.best_button=button('Pick the best for me',self.pick_best);self.clear_button=button('Unpick all',self.core.clear,flat=True);self.find_button=button('Find new kills',self.find_kills)
-        self.wall=Wall(self.pictures);self.wall.pick.connect(self.toggle);self.wall.watch.connect(self.watch);self.wall.play.connect(self.play);left=QWidget();left.setLayout(rows(rows(sorts,None,self.clear_button,self.best_button),self.wall,vertical=True,spacing=8))
-        self.player=Player(self.core.prefs.get('muted',False));self.player.trimmed.connect(lambda a,b:self.current and self.core.trim(self.current,a,b));self.player.ended.connect(self.play_look);self.title=label('',18,True,head=True);self.facts=label('',14,soft=True)
-        self.play_button=button('Play',self.play);self.play_button.setMinimumWidth(84);self.sound=button('',self.mute);self.untrim=button('Undo length change',lambda:self.core.untrim(self.current),flat=True);self.add_button=button('Add to video',lambda:self.toggle(self.current));self.add_button.setProperty('add',True);self.add_button.setMinimumWidth(170);self.use_moment=button('Make a clip here',self.use);self.use_moment.setProperty('add',True);self.mark=button('Mark kill icon',self.grab_frame)
-        self.hint=label('Drag the white ends to make this clip longer or shorter.',13,soft=True);side=QWidget();side.setLayout(rows(rows(self.title,self.facts,None,spacing=10),self.player,self.hint,rows(self.play_button,self.sound,self.untrim,None,self.mark,self.use_moment,self.add_button,spacing=8),vertical=True,spacing=8));side.setMinimumHeight(360);self.sound_look()
-        self.split=QBoxLayout(QBoxLayout.Direction.LeftToRight);self.split.setSpacing(20);self.split.addWidget(left,6);self.split.addWidget(side,5)
-        top=rows(rows(label('Tick the clips you want in your video',22,True,head=True),label('Click a clip to watch it. Click its box to add it.',14,soft=True),vertical=True,spacing=2),None,self.find_button)
-        bar=QWidget();bar.setObjectName('bottom');bar.setStyleSheet(f'QWidget#bottom{{background:{PANEL};}}');self.progress=Bar();self.state=label('',17,True,head=True);self.detail=label('',13,soft=True);self.stop_button=button('Stop',self.core.stop);self.export_button=button('Export',lambda:self.open_export(),main=True);self.export_button.setMinimumWidth(210)
-        bar.setLayout(rows(self.progress,rows(rows(self.state,self.detail,vertical=True,spacing=1),None,self.stop_button,self.export_button,spacing=12,margins=(28,14,28,16)),vertical=True,spacing=0));inner=QWidget();inner.setLayout(rows(top,self.split,vertical=True,spacing=14,margins=(28,18,28,12)));page.setLayout(rows(inner,bar,vertical=True,spacing=0));page.layout().setStretch(0,1);self.look_at_clip();return page
+        page=QWidget();self.show_group=QButtonGroup(self);shows=rows(spacing=2)
+        for n,name in enumerate(['Best','All','Picked']):b=button(name);b.setProperty('pick',True);b.setCheckable(True);self.show_group.addButton(b,n);shows.addWidget(b)
+        self.show_group.button(0).setChecked(True);self.show_group.idClicked.connect(self.refilter);self.days=QComboBox();self.days.setAccessibleName('Day');self.days.setMaxVisibleItems(16);self.days.currentIndexChanged.connect(self.refilter);self.hits=QComboBox();self.hits.setAccessibleName('Damage')
+        for text,low in (('Any damage',0),('100+ damage',100),('150+ damage',150),('200+ damage',200),('250+ damage',250)):self.hits.addItem(text,low)
+        self.hits.currentIndexChanged.connect(self.refilter)
+        for w in (self.days,self.hits):w.setMinimumWidth(138);w.wheelEvent=lambda e:e.ignore()
+        self.undo_button=button('Undo',self.undo);self.redo_button=button('Redo',self.redo);self.clear_button=button('Unpick all',self.core.clear,flat=True);self.best_button=button('Pick the best for me',self.pick_best)
+        self.wall=Wall(self.pictures);self.wall.pick.connect(self.toggle);self.wall.watch.connect(self.watch);self.wall.play.connect(self.play)
+        self.player=Player(self.core.prefs.get('muted',False));self.player.trimmed.connect(lambda a,b:self.current and self.core.trim(self.current,a,b));self.player.ended.connect(self.play_look);self.title=label('',18,True,head=True);self.facts=label('',13,soft=True,wrap=True)
+        self.play_button=button('Play',self.play);self.sound=button('',self.mute);self.untrim=button('Reset length',lambda:self.core.untrim(self.current),flat=True);self.add_button=button('Add to video',lambda:self.toggle(self.current));self.use_moment=button('Make a clip here',self.use);self.mark=button('Mark kill icon',self.grab_frame)
+        for w in (self.add_button,self.use_moment):w.setProperty('add',True)
+        for w in (self.play_button,self.sound):w.setMinimumWidth(92)
+        side=QWidget();side.setFixedWidth(400);side.setLayout(rows(self.player,rows(self.title,self.facts,vertical=True,spacing=2),rows(self.play_button,self.sound,None,self.untrim,self.mark,spacing=8),self.add_button,self.use_moment,vertical=True,spacing=10));side.layout().addStretch(1);self.sound_look()
+        bar=QWidget();bar.setObjectName('bottom');bar.setStyleSheet(f'QWidget#bottom{{background:{PANEL};}}');self.progress=Bar();self.state=label('',17,True,head=True);self.detail=label('',13,soft=True);self.stop_button=button('Stop',self.core.stop);self.export_button=button('Export',lambda:self.open_export(),main=True);self.export_button.setMinimumWidth(200)
+        bar.setLayout(rows(self.progress,rows(rows(self.state,self.detail,vertical=True,spacing=1),None,self.stop_button,self.best_button,self.export_button,spacing=12,margins=(28,12,28,14)),vertical=True,spacing=0));inner=QWidget();inner.setLayout(rows(rows(shows,self.days,self.hits,self.clear_button,None,self.undo_button,self.redo_button,spacing=8),rows(self.wall,side,spacing=20),vertical=True,spacing=10,margins=(28,16,28,10)));inner.layout().setStretch(1,1);page.setLayout(rows(inner,bar,vertical=True,spacing=0));page.layout().setStretch(0,1);self.look_at_clip();return page
+    def refilter(self,*_):self.show_clips();self.wall.verticalScrollBar().setValue(0)
+    def fill_days(self):
+        """The days with kills, newest first, for what is being shown."""
+        counts={}
+        for c in self.group():
+            if c['day']:counts[c['day']]=counts.get(c['day'],0)+1
+        wanted=self.days.currentData();items=[('Any day',None)]+[(f'{day_name(d)}  ({n})',d) for d,n in sorted(counts.items(),reverse=True)]
+        if wanted and wanted not in counts:items.append((f'{day_name(wanted)}  (0)',wanted))
+        if items==getattr(self,'day_items',None):return
+        self.day_items=items;self.days.blockSignals(True);self.days.clear();[self.days.addItem(t,d) for t,d in items];self.days.setCurrentIndex(max(0,self.days.findData(wanted) if wanted else 0));self.days.blockSignals(False)
+    def group(self):which=self.show_group.checkedId();return [c for c in self.core.clips if which==1 or (c['picked'] if which==2 else c.get('best') or c.get('manual'))]
     def visible(self):
-        items=self.core.clips;which=self.sort.checkedId()
-        if which==2:items=[c for c in items if c['picked']]
-        return sorted(items,key=lambda c:(-bool(c.get('best')),-c.get('score',0))) if which==0 else sorted(items,key=lambda c:-c.get('clock',0))
+        day,low=self.days.currentData(),self.hits.currentData() or 0;items=[c for c in self.group() if (not day or c['day']==day) and (c['damage'] or 0)>=low]
+        return sorted(items,key=lambda c:-c.get('score',0)) if self.show_group.checkedId()==0 else sorted(items,key=lambda c:-c.get('clock',0))
     def show_clips(self):
-        items=self.visible();picked=self.core.picked();self.wall.model().show(items);self.sort.button(2).setText(f'Picked ({len(picked)})');self.clear_button.setVisible(bool(picked));self.best_button.setEnabled(bool(self.core.clips));clip=self.core.find(self.current) if self.current else None
-        self.wall.empty=('Nothing picked yet. Tick a clip to add it.' if self.core.clips else 'Looking through your recordings. Your kills will show up here.' if self.core.doing else 'Press "Find new kills" to look through your recordings.\n\nYou can change the folder in Settings.')
+        self.fill_days();items=self.visible();picked=self.core.picked();self.wall.model().show(items);self.show_group.button(2).setText(f'Picked ({len(picked)})');self.clear_button.setVisible(bool(picked) and self.show_group.checkedId()==2);self.best_button.setEnabled(bool(self.core.clips));clip=self.core.find(self.current) if self.current else None
+        for b,steps,word in ((self.undo_button,self.core.past,'Undo'),(self.redo_button,self.core.future,'Redo')):b.setEnabled(bool(steps));b.setToolTip(f'{word} {steps[-1][0]}' if steps else f'Nothing to {word.lower()}')
+        filtered=self.days.currentData() or self.hits.currentData();self.wall.empty=(('No clips match. Try Any day or Any damage.' if filtered else 'Nothing picked yet.' if self.show_group.checkedId()==2 else 'No best kills found. Press All to see every kill.') if self.core.clips else 'Looking through your recordings. Your kills will show up here.' if self.core.doing else 'Press "Find new kills" to look through your recordings.\n\nYou can change the folder in Settings.')
         if not items:self.wall.viewport().update()
         if clip:self.player.refresh(clip)
         elif items and not self.free and self.isVisible():self.watch(items[0]['id'],False)
         self.look_at_clip();self.look_at_picks()
+    def undo(self):self.stepped('Undid',self.core.undo())
+    def redo(self):self.stepped('Redid',self.core.redo())
+    def stepped(self,word,what):
+        if what:self.note.say(f'{word} {what}.')
     def look_at_picks(self):
         picked=self.core.picked();n=len(picked);busy=self.core.doing is not None
-        if not busy and not self.core.trouble:self.state.setText(f'{many(n)} picked' if n else 'No clips picked yet');self.detail.setText(f'About {clock(sum(c["length"] for c in picked))} of kills' if n else 'Tick some clips, or press "Pick the best for me".')
+        if not busy and not self.core.trouble:self.state.setText(f'{many(n)} picked' if n else 'Tick the clips you want');self.detail.setText(f'About {clock(sum(c["length"] for c in picked))} long' if n else '');self.detail.setVisible(bool(n))
         self.export_button.setText(f'Export {many(n)}' if n else 'Export');self.export_button.setEnabled(bool(n) and not busy)
     def watch(self,key,play=True):
         clip=self.core.find(key)
@@ -133,7 +150,7 @@ class Window(QMainWindow):
     def look_at_clip(self):
         clip=self.core.find(self.current) if self.current else None;has=bool(clip or self.free)
         for w in (self.play_button,self.sound):w.setEnabled(has)
-        self.add_button.setVisible(not self.free);self.add_button.setEnabled(bool(clip));self.use_moment.setVisible(bool(self.free));self.mark.setVisible(bool(self.free) and self.core.game!='apex');self.untrim.setVisible(bool(clip and clip['trimmed']));self.hint.setVisible(bool(clip));on=bool(clip and clip['picked'])
+        self.add_button.setVisible(not self.free);self.add_button.setEnabled(bool(clip));self.use_moment.setVisible(bool(self.free));self.mark.setVisible(bool(self.free) and self.core.game!='apex');self.untrim.setVisible(bool(clip and clip['trimmed']));on=bool(clip and clip['picked'])
         if self.add_button.property('in')!=on or not self.add_button.text():self.add_button.setProperty('in',on);self.add_button.style().unpolish(self.add_button);self.add_button.style().polish(self.add_button)
         self.add_button.setText('Take out of video' if on else 'Add to video')
         if clip:self.title.setText(f'{clip["damage"]} damage' if clip['damage'] else 'Clip');self.facts.setText(f'{clip["when"]}, {clip["length"]:.1f} seconds')
@@ -143,11 +160,11 @@ class Window(QMainWindow):
     def play_look(self):self.play_button.setText('Pause' if self.player.playing() else 'Play')
     def mute(self):now=not self.player.audio.isMuted();self.player.audio.setMuted(now);self.core.save_prefs(muted=now);self.sound_look()
     def sound_look(self):self.sound.setText('Sound: off' if self.player.audio.isMuted() else 'Sound: on')
-    def pick_best(self):n=self.core.pick_best();self.note.say(f'Picked your {many(n,"best kill")}. Untick any you don\'t want.')
+    def pick_best(self):n=self.core.pick_best();self.note.say(f'Picked your {many(n,"best kill")}. Press Undo to go back.')
     def find_kills(self):self.core.find_kills()
     def show_status(self,s):
         find=s['kind']=='find';self.progress.set(s['part'] if find else None);self.stop_button.setVisible(find);self.find_button.setEnabled(not s['busy'])
-        if find or s['kind']=='error':self.state.setText(s['title']);self.detail.setText(s['detail'])
+        if find or s['kind']=='error':self.state.setText(s['title']);self.detail.setText(s['detail']);self.detail.setVisible(bool(s['detail']))
         if s['kind']=='export':self.work_bar.set(s['part']);self.work_part.setText(f'{int(s["part"]*100)}%');self.work_text.setText(s['detail'])
         self.look_at_picks()
         if not self.core.clips:self.show_clips()
@@ -158,7 +175,7 @@ class Window(QMainWindow):
         try:length=media.probe(path)['duration']
         except Exception:self.note.say('That file could not be opened as a video.');return
         self.current=None;self.wall.show_watching(None);self.free={'file':path,'in':0,'out':length,'source_duration':length,'events':[],'id':'free'};self.go(PICK);self.player.show_clip(self.free,False);self.look_at_clip()
-    def use(self):key=self.core.add_manual(self.free['file'],self.player.media.position()/1000,self.free['source_duration']);self.free=None;self.watch(key,False);self.note.say('Clip added to your video. Drag the white ends to change its length.')
+    def use(self):key=self.core.add_manual(self.free['file'],self.player.media.position()/1000,self.free['source_duration']);self.free=None;self.watch(key,False);self.note.say('Clip added to your video.')
     def grab_frame(self):
         clip=self.free;at=self.player.media.position()/1000
         def work():

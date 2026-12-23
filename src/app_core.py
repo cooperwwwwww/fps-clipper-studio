@@ -23,6 +23,10 @@ def read(path,default):
     except (OSError,ValueError):return default
 def clock(seconds):
     seconds=max(0,float(seconds or 0));return f'{int(seconds//60)}:{int(seconds%60):02d}'
+def day(path):
+    match=re.search(r'\d{4}-\d\d-\d\d',Path(path).name);return match[0] if match else ''
+def day_name(key):
+    d=datetime.strptime(key,'%Y-%m-%d');return f'{d:%b} {d.day}'
 def recorded(path):
     match=re.search(r'(\d{4}-\d\d-\d\d)[ _](\d\d)-(\d\d)',Path(path).name)
     if not match:return Path(path).stem
@@ -38,7 +42,7 @@ class Core(QObject):
 
     def __init__(self,poll=True):
         super().__init__();self.prefs=read(APP_ROOT/'app-settings.json',{});self.config={**DEFAULTS,**read(APP_ROOT/'cut-settings.json',{})};self.style=style_config.load_style()
-        self.game=self.prefs.get('game','apex') if self.prefs.get('game') in GAMES else 'apex';saved=read(PICKS,{});self.picks=list(saved.get('picked',[]));self.trims=saved.get('trims',{});self.manual=saved.get('manual',[])
+        self.game=self.prefs.get('game','apex') if self.prefs.get('game') in GAMES else 'apex';saved=read(PICKS,{});self.picks=list(saved.get('picked',[]));self.trims=saved.get('trims',{});self.manual=saved.get('manual',[]);self.past=[];self.future=[];self.now=self.snapshot()
         self.found=[];self.others=[];self.clips=[];self.scan=self.edit=None;self.doing=None;self.stamps={};self.last=None;self.scan_state={};self.edit_state={};self.trouble=''
         self.timer=QTimer(self);self.timer.timeout.connect(self.poll)
         if poll:self.timer.start(400);QTimer.singleShot(0,self.begin)
@@ -71,27 +75,37 @@ class Core(QObject):
         for c in (self.found if self.game=='apex' else self.others)+[m for m in self.manual if m.get('game','apex')==self.game]:
             c=dict(c);limit=c['duration'];start,end=(c['cut'] if c.get('cut') else (max(0,c['first']-before),min(limit,c['knock']+after)));trim=self.trims.get(c['id'])
             if trim:start,end=trim
-            c.update({'in':start,'out':end},source_duration=limit,picked=c['id'] in chosen,trimmed=bool(trim),length=end-start,when=recorded(c['file']),moment=c['knock']);clips.append(c)
+            c.update({'in':start,'out':end},source_duration=limit,picked=c['id'] in chosen,trimmed=bool(trim),length=end-start,when=recorded(c['file']),day=day(c['file']),moment=c['knock']);clips.append(c)
         self.clips=clips;self.clips_changed.emit()
     def find(self,key):return next((c for c in self.clips if c['id']==key),None)
     def picked(self):return [c for c in self.clips if c['picked']]
-    def save_picks(self):atomic_json(PICKS,dict(picked=self.picks,trims=self.trims,manual=self.manual));self.rebuild()
+    def snapshot(self):return json.dumps(dict(picked=self.picks,trims=self.trims,manual=self.manual))
+    def save_picks(self,what=None):
+        """what names the change for Undo. Without it, this is an undo or redo itself."""
+        fresh=self.snapshot()
+        if what and fresh!=self.now:self.past=self.past[-99:]+[(what,self.now)];self.future=[]
+        self.now=fresh;atomic_json(PICKS,json.loads(fresh));self.rebuild()
+    def step(self,source,target):
+        if not source:return None
+        what,state=source.pop();target.append((what,self.now));d=json.loads(state);self.picks,self.trims,self.manual=d['picked'],d['trims'],d['manual'];self.save_picks();return what
+    def undo(self):return self.step(self.past,self.future)
+    def redo(self):return self.step(self.future,self.past)
     def toggle(self,key):
-        self.picks.remove(key) if key in self.picks else self.picks.append(key);self.save_picks()
+        gone=key in self.picks;self.picks.remove(key) if gone else self.picks.append(key);self.save_picks('taking out a clip' if gone else 'adding a clip')
     def pick_best(self):
         """The app's own choice: clean, fast, one-magazine kills, minus clips deleted from earlier edits."""
         best=[];total=0
         for c in sorted((c for c in self.clips if c.get('best')),key=lambda c:-c['score']):
             if total+c['length']<=180:best.append(c['id']);total+=c['length']   # about one song
-        self.picks=list(dict.fromkeys(self.picks+best));self.save_picks();return len(best)
+        self.picks=list(dict.fromkeys(self.picks+best));self.save_picks('picking the best');return len(best)
     def clear(self):
-        here={c['id'] for c in self.clips};self.picks=[k for k in self.picks if k not in here];self.save_picks()
+        here={c['id'] for c in self.clips};self.picks=[k for k in self.picks if k not in here];self.save_picks('unpicking all')
     def trim(self,key,start,end):
         clip=self.find(key)
-        if clip:start=max(0,min(start,clip['source_duration']-.2));self.trims[key]=[round(start,3),round(max(start+.2,min(end,clip['source_duration'])),3)];self.save_picks()
-    def untrim(self,key):self.trims.pop(key,None);self.save_picks()
+        if clip:start=max(0,min(start,clip['source_duration']-.2));self.trims[key]=[round(start,3),round(max(start+.2,min(end,clip['source_duration'])),3)];self.save_picks('changing the length')
+    def untrim(self,key):self.trims.pop(key,None);self.save_picks('resetting the length')
     def add_manual(self,path,moment,duration):
-        key=uuid.uuid4().hex[:16];self.manual.append(dict(id=key,file=str(path),first=max(0,moment-2),knock=moment,damage=None,duration=duration,info=dict(duration=duration,width=0,height=0),game=self.game,manual=True,score=0,clock=0));self.picks.append(key);self.save_picks();return key
+        key=uuid.uuid4().hex[:16];self.manual.append(dict(id=key,file=str(path),first=max(0,moment-2),knock=moment,damage=None,duration=duration,info=dict(duration=duration,width=0,height=0),game=self.game,manual=True,score=0,clock=0));self.picks.append(key);self.save_picks('adding a clip by hand');return key
 
     # ----- background jobs -----
     def running(self,process):return bool(process and process.poll() is None)

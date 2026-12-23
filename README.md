@@ -6,7 +6,7 @@ Finds your knocks in Apex Legends recordings and turns the ones you pick into a 
 
 ## How to use it
 
-1. **Pick clips.** Click a clip to watch it, and click its box to put it in your video. **Pick the best for me** does it for you.
+1. **Pick clips.** Click a clip to watch it, and click its box to put it in your video. **Pick the best for me** does it for you. Narrow the list to your best kills, a day or a damage, and use **Undo** if you change your mind.
 2. **Export.** Choose any of: YouTube video, TikTok video, CapCut project, DaVinci Resolve timeline. Change the song if you want.
 3. **Done.** Watch it, or open it in CapCut or Resolve. Everything you made is under **My exports**.
 
