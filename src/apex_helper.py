@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from runtime_paths import APP_ROOT
+from runtime_paths import APP_ROOT,BUNDLED
 ROOT = APP_ROOT
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.mkv', '.avi', '.mxf', '.webm'}
 
@@ -103,7 +103,7 @@ def build(plan_path, output):
     Path(plan['export_dir']).mkdir(parents=True, exist_ok=True)
     source = '-- Generated locally by Apex Highlight Helper. No playback or automatic rendering.\n'
     source += 'local plan = ' + lua(plan) + '\n'
-    source += (ROOT / 'resolve_engine.lua').read_text(encoding='utf-8')
+    source += (BUNDLED / 'resolve_engine.lua').read_text(encoding='utf-8')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(source, encoding='utf-8')
     return plan
